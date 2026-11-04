@@ -2,80 +2,15 @@
 
 #include <grpcpp/create_channel.h>
 
-//==============================================================================
-void GraphMirror::applySnapshot(proto::GraphSnapshot snapshot)
-{
-	data = std::move(snapshot);
-	sendChangeMessage();
-}
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QMetaObject>
+#include <QProcess>
 
-void GraphMirror::setNodePositionLocal(std::uint32_t uid, double x, double y)
-{
-	for (auto& node : *data.mutable_nodes())
-		if (node.uid() == uid)
-		{
-			node.set_x(x);
-			node.set_y(y);
-			return;
-		}
-}
-
-const proto::Node* GraphMirror::findNode(std::uint32_t uid) const
-{
-	for (const auto& node : data.nodes())
-		if (node.uid() == uid)
-			return &node;
-
-	return nullptr;
-}
-
-bool GraphMirror::isConnected(const proto::Connection& connection) const
-{
-	for (const auto& c : data.connections())
-	{
-		if (c.source_node() == connection.source_node() &&
-			c.source_channel() == connection.source_channel() &&
-			c.destination_node() == connection.destination_node() &&
-			c.destination_channel() == connection.destination_channel())
-			return true;
-	}
-
-	return false;
-}
-
-bool GraphMirror::canConnect(const proto::Connection& connection) const
-{
-	if (isConnected(connection))
-		return false;
-
-	static constexpr int midiChannelIndex = -1;
-
-	const auto source = findNode(connection.source_node());
-	const auto destination = findNode(connection.destination_node());
-
-	if (source == nullptr || destination == nullptr)
-		return false;
-
-	const auto sourceValid =
-	    connection.source_channel() == midiChannelIndex
-	        ? source->processor().produces_midi()
-	        : (connection.source_channel() >= 0 && connection.source_channel() < source->processor().num_outs());
-
-	const auto destinationValid =
-	    connection.destination_channel() == midiChannelIndex
-	        ? destination->processor().accepts_midi()
-	        : (connection.destination_channel() >= 0
-	          && connection.destination_channel() < destination->processor().num_ins());
-
-	return sourceValid && destinationValid;
-}
-
-//==============================================================================
 EngineClient::EngineClient()
-    : Thread("EngineClient"),
-      channel(grpc::CreateChannel("unix:" + getSocketPath(), grpc::InsecureChannelCredentials()))
+    : _channel(grpc::CreateChannel("unix:" + getSocketPath(), grpc::InsecureChannelCredentials()))
 {
-	stub = proto::Engine::NewStub(channel);
+	_stub = proto::Engine::NewStub(_channel);
 }
 
 EngineClient::~EngineClient()
@@ -83,202 +18,47 @@ EngineClient::~EngineClient()
 	stop();
 }
 
-bool EngineClient::start()
+bool EngineClient::launch()
 {
-	auto enginePath =
-	    File::getSpecialLocation(File::currentExecutableFile).getSiblingFile("EffectBoxEngine");
+	const QString enginePath = QCoreApplication::applicationDirPath() + "/EffectBoxEngine";
 
-	if (!enginePath.existsAsFile())
+	if (!QFileInfo(enginePath).isExecutable())
 		return false;
 
-	if (!engineProcess.start(StringArray{enginePath.getFullPathName()}, ChildProcess::wantStdOut))
+	_engineProcess = std::make_unique<QProcess>(this);
+
+	// Forward the engine's console output to ours.
+	_engineProcess->setProcessChannelMode(QProcess::ForwardedChannels);
+
+	_engineProcess->start(enginePath);
+	if (!_engineProcess->waitForStarted(1000))
 		return false;
 
-	startThread();
+	start();
 	return true;
 }
 
 void EngineClient::stop()
 {
-	connected = false;
+	_connected = false;
 
-	// cancel the event stream so the pump thread unblocks from Read(); this
-	// works whether the engine is our child process or an external one
-	if (eventsContext != nullptr)
-		eventsContext->TryCancel();
+	// Cancel the event stream so the pump thread unblocks from Read(); this
+	// works whether the engine is our child process or an external one.
+	if (_eventsContext != nullptr)
+		_eventsContext->TryCancel();
 
-	// kill the engine we started so its socket goes away
-	if (engineProcess.isRunning())
-		engineProcess.kill();
+	// Kill the engine we started so its socket goes away.
+	if (_engineProcess != nullptr && _engineProcess->state() == QProcess::Running)
+		_engineProcess->kill();
 
-	stopThread(2000);
-	*alive = false;
+	requestInterruption();
+	wait(2000);
+	*_alive = false;
 }
 
-void EngineClient::run()
+bool EngineClient::isConnected() const noexcept
 {
-	// the socket file appears once the engine's gRPC server is up
-	// (a socket is not a regular file, so we use exists(), not existsAsFile())
-	auto socketPath = getSocketPath();
-
-	while (!threadShouldExit())
-	{
-		while (!threadShouldExit() && !File{String{socketPath}}.exists())
-			Thread::sleep(50);
-
-		if (threadShouldExit())
-			return;
-
-		if (pumpEvents())
-			return; // served a real connection (or are shutting down)
-
-		// stale socket: the file exists but no live engine answers. Do not
-		// delete it -- the starting engine clears and re-creates its own
-		// socket, so deleting here would race with it. Just wait and re-probe.
-		Thread::sleep(100);
-	}
-}
-
-bool EngineClient::pumpEvents()
-{
-	eventsContext = std::make_unique<grpc::ClientContext>();
-	proto::GetEventsRequest request;
-	auto reader = stub->GetEvents(eventsContext.get(), request);
-
-	// fetch the initial state explicitly; the event stream only carries
-	// subsequent changes. The plug-in list call doubles as a liveness probe:
-	// a real engine behind the socket must answer, so a failure here means the
-	// file is stale (left over from a dead engine) and should be deleted.
-	{
-		grpc::ClientContext context;
-
-		proto::GetPluginListRequest listRequest;
-		proto::GetPluginListResponse listResponse;
-
-		const auto listStatus = stub->GetPluginList(&context, listRequest, &listResponse);
-
-		if (!listStatus.ok())
-		{
-			eventsContext->TryCancel();
-			eventsContext = nullptr;
-			return false;
-		}
-
-		auto plugins =
-		    std::vector<proto::PluginDescription>(listResponse.plugins().begin(),
-		                                           listResponse.plugins().end());
-
-		MessageManager::callAsync(
-		    [alive = alive, this, plugins = std::move(plugins)]
-		    {
-			    if (*alive)
-				    this->plugins = std::move(plugins);
-		    });
-
-		// a ClientContext is single-use, so take a fresh one for the snapshot
-		grpc::ClientContext snapshotContext;
-		proto::GetGraphSnapshotRequest snapshotRequest;
-		proto::GetGraphSnapshotResponse snapshotResponse;
-
-		if (stub->GetGraphSnapshot(&snapshotContext, snapshotRequest, &snapshotResponse).ok())
-		{
-			auto snapshot = std::move(*snapshotResponse.mutable_snapshot());
-
-			MessageManager::callAsync(
-			    [alive = alive, this, snapshot = std::move(snapshot)]
-			    {
-				    if (*alive)
-					    mirror.applySnapshot(std::move(snapshot));
-			    });
-		}
-	}
-
-	if (onConnected != nullptr)
-	{
-		auto callback = std::move(onConnected);
-		onConnected = nullptr;
-
-		MessageManager::callAsync(
-		    [alive = alive, callback = std::move(callback)]
-		    {
-			    if (*alive)
-				    callback();
-		    });
-	}
-
-	proto::EngineEvent event;
-
-	while (!threadShouldExit() && reader->Read(&event))
-	{
-		connected = true;
-
-		const auto copy = std::move(event);
-		MessageManager::callAsync(
-		    [alive = alive, this, copy]
-		    {
-			    if (*alive)
-				    handleEvent(copy);
-		    });
-	}
-
-	if (threadShouldExit())
-		return true; // shutting down, the stream was cancelled by us
-
-	// the stream ended on its own: the engine is gone
-	notifyEngineLost();
-	return true;
-}
-
-void EngineClient::handleEvent(proto::EngineEvent event)
-{
-	switch (event.event_case())
-	{
-	case proto::EngineEvent::kPluginGraphChanged:
-		mirror.applySnapshot(event.plugin_graph_changed().snapshot());
-		break;
-
-	case proto::EngineEvent::kPluginListChanged:
-		plugins.assign(event.plugin_list_changed().plugins().begin(),
-		               event.plugin_list_changed().plugins().end());
-
-		if (onPluginListChanged != nullptr)
-			onPluginListChanged();
-
-		break;
-
-	case proto::EngineEvent::kPluginCreateFailed:
-	{
-		const auto& failed = event.plugin_create_failed();
-
-		proto::PluginDescription info;
-		info.set_name(failed.plugin());
-		info.set_format_name(failed.format_name());
-
-		if (onPluginCreateFailed != nullptr)
-			onPluginCreateFailed(info, String{failed.error()});
-
-		break;
-	}
-
-	default:
-		break;
-	}
-}
-
-void EngineClient::notifyEngineLost()
-{
-	connected = false;
-
-	if (onEngineLost != nullptr)
-	{
-		auto callback = std::move(onEngineLost);
-		MessageManager::callAsync(
-		    [alive = alive, callback = std::move(callback)]
-		    {
-			    if (*alive)
-				    callback();
-		    });
-	}
+	return _connected;
 }
 
 //==============================================================================
@@ -288,10 +68,10 @@ void EngineClient::newGraph()
 
 	proto::NewGraphRequest request;
 	proto::NewGraphResponse response;
-	stub->NewGraph(&context, request, &response);
+	_stub->NewGraph(&context, request, &response);
 }
 
-bool EngineClient::loadGraph(const String& path, String& error)
+bool EngineClient::loadGraph(const QString& path, QString& error)
 {
 	grpc::ClientContext context;
 
@@ -300,7 +80,7 @@ bool EngineClient::loadGraph(const String& path, String& error)
 
 	proto::LoadGraphResponse response;
 
-	if (!stub->LoadGraph(&context, request, &response).ok())
+	if (!_stub->LoadGraph(&context, request, &response).ok())
 	{
 		error = "Couldn't reach the engine";
 		return false;
@@ -308,14 +88,14 @@ bool EngineClient::loadGraph(const String& path, String& error)
 
 	if (!response.ok())
 	{
-		error = String{response.error()};
+		error = QString::fromStdString(response.error());
 		return false;
 	}
 
 	return true;
 }
 
-bool EngineClient::saveGraph(const String& path, String& error)
+bool EngineClient::saveGraph(const QString& path, QString& error)
 {
 	grpc::ClientContext context;
 
@@ -324,7 +104,7 @@ bool EngineClient::saveGraph(const String& path, String& error)
 
 	proto::SaveGraphResponse response;
 
-	if (!stub->SaveGraph(&context, request, &response).ok())
+	if (!_stub->SaveGraph(&context, request, &response).ok())
 	{
 		error = "Couldn't reach the engine";
 		return false;
@@ -332,7 +112,7 @@ bool EngineClient::saveGraph(const String& path, String& error)
 
 	if (!response.ok())
 	{
-		error = String{response.error()};
+		error = QString::fromStdString(response.error());
 		return false;
 	}
 
@@ -345,7 +125,7 @@ void EngineClient::clearGraph()
 
 	proto::ClearGraphRequest request;
 	proto::ClearGraphResponse response;
-	stub->ClearGraph(&context, request, &response);
+	_stub->ClearGraph(&context, request, &response);
 }
 
 EngineSettings EngineClient::getSettings()
@@ -354,7 +134,7 @@ EngineSettings EngineClient::getSettings()
 
 	proto::GetSettingsRequest request;
 	proto::GetSettingsResponse response;
-	stub->GetSettings(&context, request, &response);
+	_stub->GetSettings(&context, request, &response);
 
 	EngineSettings settings;
 	settings.doublePrecision = response.double_precision();
@@ -369,7 +149,7 @@ void EngineClient::showAudioSettings()
 
 	proto::ShowAudioSettingsRequest request;
 	proto::ShowAudioSettingsResponse response;
-	stub->ShowAudioSettings(&context, request, &response);
+	_stub->ShowAudioSettings(&context, request, &response);
 }
 
 void EngineClient::setDoublePrecision(bool enabled)
@@ -380,7 +160,7 @@ void EngineClient::setDoublePrecision(bool enabled)
 	request.set_enabled(enabled);
 
 	proto::SetDoublePrecisionResponse response;
-	stub->SetDoublePrecision(&context, request, &response);
+	_stub->SetDoublePrecision(&context, request, &response);
 }
 
 void EngineClient::setAutoScalePluginWindows(bool enabled)
@@ -391,7 +171,7 @@ void EngineClient::setAutoScalePluginWindows(bool enabled)
 	request.set_enabled(enabled);
 
 	proto::SetAutoScalePluginWindowsResponse response;
-	stub->SetAutoScalePluginWindows(&context, request, &response);
+	_stub->SetAutoScalePluginWindows(&context, request, &response);
 }
 
 int EngineClient::scanPlugins()
@@ -401,7 +181,7 @@ int EngineClient::scanPlugins()
 	proto::ScanPluginsRequest request;
 	proto::ScanPluginsResponse response;
 
-	if (!stub->ScanPlugins(&context, request, &response).ok())
+	if (!_stub->ScanPlugins(&context, request, &response).ok())
 		return 0;
 
 	return response.ok() ? 1 : 2;
@@ -418,7 +198,7 @@ void EngineClient::addPlugin(const proto::PluginDescription& plugin, double x, d
 	request.set_y(y);
 
 	proto::AddPluginResponse response;
-	stub->AddPlugin(&context, request, &response);
+	_stub->AddPlugin(&context, request, &response);
 }
 
 void EngineClient::removeNode(std::uint32_t uid)
@@ -429,7 +209,7 @@ void EngineClient::removeNode(std::uint32_t uid)
 	request.set_node_id(static_cast<int32_t>(uid));
 
 	proto::RemoveNodeResponse response;
-	stub->RemoveNode(&context, request, &response);
+	_stub->RemoveNode(&context, request, &response);
 }
 
 void EngineClient::disconnectNode(std::uint32_t uid)
@@ -440,7 +220,7 @@ void EngineClient::disconnectNode(std::uint32_t uid)
 	request.set_node_id(static_cast<int32_t>(uid));
 
 	proto::DisconnectNodeResponse response;
-	stub->DisconnectNode(&context, request, &response);
+	_stub->DisconnectNode(&context, request, &response);
 }
 
 void EngineClient::addConnection(const proto::Connection& connection)
@@ -451,7 +231,7 @@ void EngineClient::addConnection(const proto::Connection& connection)
 	*request.mutable_connection() = connection;
 
 	proto::AddConnectionResponse response;
-	stub->AddConnection(&context, request, &response);
+	_stub->AddConnection(&context, request, &response);
 }
 
 void EngineClient::removeConnection(const proto::Connection& connection)
@@ -462,7 +242,7 @@ void EngineClient::removeConnection(const proto::Connection& connection)
 	*request.mutable_connection() = connection;
 
 	proto::RemoveConnectionResponse response;
-	stub->RemoveConnection(&context, request, &response);
+	_stub->RemoveConnection(&context, request, &response);
 }
 
 void EngineClient::setNodePosition(std::uint32_t uid, double x, double y)
@@ -475,10 +255,10 @@ void EngineClient::setNodePosition(std::uint32_t uid, double x, double y)
 	request.set_y(y);
 
 	proto::SetNodePositionResponse response;
-	stub->SetNodePosition(&context, request, &response);
+	_stub->SetNodePosition(&context, request, &response);
 }
 
-void EngineClient::addIOEndpoint(const String& name, int numChannels, bool isInput)
+void EngineClient::addIOEndpoint(const QString& name, int numChannels, bool isInput)
 {
 	grpc::ClientContext context;
 
@@ -488,45 +268,45 @@ void EngineClient::addIOEndpoint(const String& name, int numChannels, bool isInp
 	request.set_is_input(isInput);
 
 	proto::AddIOEndpointResponse response;
-	stub->AddIOEndpoint(&context, request, &response);
+	_stub->AddIOEndpoint(&context, request, &response);
 }
 
-void EngineClient::removeIOEndpoint(const Uuid& id, bool isInput)
+void EngineClient::removeIOEndpoint(const QString& id, bool isInput)
 {
 	grpc::ClientContext context;
 
 	proto::RemoveIOEndpointRequest request;
-	request.set_endpoint_id(id.toString().toStdString());
+	request.set_endpoint_id(id.toStdString());
 	request.set_is_input(isInput);
 
 	proto::RemoveIOEndpointResponse response;
-	stub->RemoveIOEndpoint(&context, request, &response);
+	_stub->RemoveIOEndpoint(&context, request, &response);
 }
 
-void EngineClient::setIOEndpointName(const Uuid& id, const String& name, bool isInput)
+void EngineClient::setIOEndpointName(const QString& id, const QString& name, bool isInput)
 {
 	grpc::ClientContext context;
 
 	proto::SetIOEndpointNameRequest request;
-	request.set_endpoint_id(id.toString().toStdString());
+	request.set_endpoint_id(id.toStdString());
 	request.set_name(name.toStdString());
 	request.set_is_input(isInput);
 
 	proto::SetIOEndpointNameResponse response;
-	stub->SetIOEndpointName(&context, request, &response);
+	_stub->SetIOEndpointName(&context, request, &response);
 }
 
-void EngineClient::setIOEndpointChannels(const Uuid& id, int numChannels, bool isInput)
+void EngineClient::setIOEndpointChannels(const QString& id, int numChannels, bool isInput)
 {
 	grpc::ClientContext context;
 
 	proto::SetIOEndpointChannelsRequest request;
-	request.set_endpoint_id(id.toString().toStdString());
+	request.set_endpoint_id(id.toStdString());
 	request.set_channels(numChannels);
 	request.set_is_input(isInput);
 
 	proto::SetIOEndpointChannelsResponse response;
-	stub->SetIOEndpointChannels(&context, request, &response);
+	_stub->SetIOEndpointChannels(&context, request, &response);
 }
 
 void EngineClient::openPluginWindow(std::uint32_t uid, int windowType)
@@ -538,7 +318,7 @@ void EngineClient::openPluginWindow(std::uint32_t uid, int windowType)
 	request.set_type(static_cast<proto::PluginWindowType>(windowType));
 
 	proto::OpenPluginWindowResponse response;
-	stub->OpenPluginWindow(&context, request, &response);
+	_stub->OpenPluginWindow(&context, request, &response);
 }
 
 void EngineClient::closeAllPluginWindows()
@@ -547,7 +327,7 @@ void EngineClient::closeAllPluginWindows()
 
 	proto::CloseAllPluginWindowsRequest request;
 	proto::CloseAllPluginWindowsResponse response;
-	stub->CloseAllPluginWindows(&context, request, &response);
+	_stub->CloseAllPluginWindows(&context, request, &response);
 }
 
 void EngineClient::toggleBypass(std::uint32_t uid)
@@ -558,10 +338,10 @@ void EngineClient::toggleBypass(std::uint32_t uid)
 	request.set_node_id(uid);
 
 	proto::ToggleBypassResponse response;
-	stub->ToggleBypass(&context, request, &response);
+	_stub->ToggleBypass(&context, request, &response);
 }
 
-bool EngineClient::savePluginState(std::uint32_t uid, String& outBase64)
+bool EngineClient::savePluginState(std::uint32_t uid, QString& outBase64)
 {
 	grpc::ClientContext context;
 
@@ -570,14 +350,14 @@ bool EngineClient::savePluginState(std::uint32_t uid, String& outBase64)
 
 	proto::SavePluginStateResponse response;
 
-	if (!stub->SavePluginState(&context, request, &response).ok())
+	if (!_stub->SavePluginState(&context, request, &response).ok())
 		return false;
 
-	outBase64 = String{response.data_base64()};
+	outBase64 = QString::fromStdString(response.data_base64());
 	return true;
 }
 
-void EngineClient::loadPluginState(std::uint32_t uid, const String& base64)
+void EngineClient::loadPluginState(std::uint32_t uid, const QString& base64)
 {
 	grpc::ClientContext context;
 
@@ -586,5 +366,149 @@ void EngineClient::loadPluginState(std::uint32_t uid, const String& base64)
 	request.set_data_base64(base64.toStdString());
 
 	proto::LoadPluginStateResponse response;
-	stub->LoadPluginState(&context, request, &response);
+	_stub->LoadPluginState(&context, request, &response);
+}
+
+GraphMirror& EngineClient::graphMirror()
+{
+	return _mirror;
+}
+
+std::vector<proto::PluginDescription>& EngineClient::plugins()
+{
+	return _plugins;
+}
+
+void EngineClient::run()
+{
+	// The socket file appears once the engine's gRPC server is up
+	// (a socket is not a regular file, so use QFileInfo::exists(), not isFile()).
+	const QString socketPath = QString::fromStdString(getSocketPath());
+
+	while (!isInterruptionRequested())
+	{
+		while (!isInterruptionRequested() && !QFileInfo(socketPath).exists())
+			msleep(50);
+
+		if (isInterruptionRequested())
+			return;
+
+		if (pumpEvents())
+			return; // served a real connection (or are shutting down)
+
+		// Stale socket: the file exists but no live engine answers. Do not
+		// delete it -- the starting engine clears and re-creates its own
+		// socket, so deleting here would race with it. Just wait and re-probe.
+		msleep(100);
+	}
+}
+
+bool EngineClient::pumpEvents()
+{
+	_eventsContext = std::make_unique<grpc::ClientContext>();
+	proto::GetEventsRequest request;
+	auto reader = _stub->GetEvents(_eventsContext.get(), request);
+
+	// Fetch the initial state explicitly; the event stream only carries
+	// subsequent changes. The plug-in list call doubles as a liveness probe:
+	// a real engine behind the socket must answer, so a failure here means the
+	// file is stale (left over from a dead engine) and should be re-probed.
+	{
+		grpc::ClientContext context;
+
+		proto::GetPluginListRequest listRequest;
+		proto::GetPluginListResponse listResponse;
+
+		const auto listStatus = _stub->GetPluginList(&context, listRequest, &listResponse);
+
+		if (!listStatus.ok())
+		{
+			_eventsContext->TryCancel();
+			_eventsContext = nullptr;
+			return false;
+		}
+
+		auto plugins = std::vector<proto::PluginDescription>(listResponse.plugins().begin(),
+		                                                     listResponse.plugins().end());
+
+		toGuiThread([this, plugins = std::move(plugins)] { _plugins = std::move(plugins); });
+
+		// A ClientContext is single-use, so take a fresh one for the snapshot.
+		grpc::ClientContext snapshotContext;
+		proto::GetGraphSnapshotRequest snapshotRequest;
+		proto::GetGraphSnapshotResponse snapshotResponse;
+
+		if (_stub->GetGraphSnapshot(&snapshotContext, snapshotRequest, &snapshotResponse).ok())
+		{
+			auto snapshot = std::move(*snapshotResponse.mutable_snapshot());
+
+			toGuiThread([this, snapshot = std::move(snapshot)]
+			            { _mirror.applySnapshot(std::move(snapshot)); });
+		}
+	}
+
+	toGuiThread([this] { emit engineConnected(); });
+
+	proto::EngineEvent event;
+
+	while (!isInterruptionRequested() && reader->Read(&event))
+	{
+		_connected = true;
+
+		const auto copy = std::move(event);
+		toGuiThread([this, copy] { handleEvent(copy); });
+	}
+
+	if (isInterruptionRequested())
+		return true; // shutting down, the stream was cancelled by us
+
+	// The stream ended on its own: the engine is gone.
+	notifyEngineLost();
+	return true;
+}
+
+void EngineClient::handleEvent(proto::EngineEvent event)
+{
+	switch (event.event_case())
+	{
+	case proto::EngineEvent::kPluginGraphChanged:
+		_mirror.applySnapshot(event.plugin_graph_changed().snapshot());
+		break;
+
+	case proto::EngineEvent::kPluginListChanged:
+		_plugins.assign(event.plugin_list_changed().plugins().begin(),
+		                event.plugin_list_changed().plugins().end());
+		emit pluginListChanged();
+		break;
+
+	case proto::EngineEvent::kPluginCreateFailed:
+	{
+		const auto& failed = event.plugin_create_failed();
+		emit pluginCreateFailed(QString::fromStdString(failed.plugin()),
+		                        QString::fromStdString(failed.format_name()),
+		                        QString::fromStdString(failed.error()));
+		break;
+	}
+
+	default:
+		break;
+	}
+}
+
+void EngineClient::notifyEngineLost()
+{
+	_connected = false;
+	toGuiThread([this] { emit engineLost(); });
+}
+
+void EngineClient::toGuiThread(std::function<void()> fn)
+{
+	QMetaObject::invokeMethod(
+	    this,
+	    [alive = _alive, fn = std::move(fn)]
+	    {
+		    if (*alive)
+			    fn();
+	    },
+	    Qt::QueuedConnection);
 }

@@ -1,0 +1,3 @@
+[submodule "src/ui/QNodeFlow"]
+	path = src/ui/QNodeFlow
+	url = https://github.com/kirirururu/QNodeFlow.git

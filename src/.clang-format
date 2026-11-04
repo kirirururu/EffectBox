@@ -58,14 +58,16 @@ DisableFormat: false
 FixNamespaceComments: true
 IncludeBlocks: Regroup
 IncludeCategories:
-  - Regex: '<JuceHeader.h>'
-    Priority: 0
+  - Regex: '^".*[.]pb[.]h"'
+    Priority: 2
   - Regex: '^".*[.]h"'
     Priority: 1
   - Regex: '^<.*[.](h|hpp|hxx)>'
     Priority: 3
-  - Regex: '^<.*>'
+  - Regex: '^<Q.*>'
     Priority: 4
+  - Regex: '^<.*>'
+    Priority: 5
 IndentCaseBlocks: false
 IndentCaseLabels: false
 IndentExternBlock: NoIndent

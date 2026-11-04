@@ -76,6 +76,7 @@ PluginWindow::PluginWindow(AudioProcessorGraph::Node* n,
       type(t)
 {
 	setSize(400, 300);
+	setUsingNativeTitleBar(true);
 
 	if (auto* ui = createProcessorEditor(*node->getProcessor(), type))
 	{

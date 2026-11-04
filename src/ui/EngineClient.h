@@ -1,50 +1,21 @@
 #pragma once
 
 #include "Common.h"
+#include "GraphMirror.h"
+
 #include "EffectBoxRPC.grpc.pb.h"
 
-#include <juce_core/juce_core.h>
-#include <juce_events/juce_events.h>
+#include <QThread>
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
-using namespace juce;
+class QProcess;
 
-//==============================================================================
-/** Local mirror of the engine's graph topology.
-
-    Updated by snapshot events and by local edits (node dragging) that are sent
-    to the engine; broadcasts a change message after each snapshot so the
-    editor components can resynchronise.
-*/
-class GraphMirror final : public ChangeBroadcaster
-{
-public:
-	void applySnapshot(proto::GraphSnapshot snapshot);
-
-	/** Updates a node position locally without notifying listeners. */
-	void setNodePositionLocal(std::uint32_t uid, double x, double y);
-
-	const proto::GraphSnapshot& model() const { return data; }
-
-	/** True if the engine's graph has unsaved changes. */
-	bool isDirty() const { return data.dirty(); }
-
-	const proto::Node* findNode(std::uint32_t uid) const;
-	bool isConnected(const proto::Connection& connection) const;
-
-	/** A local approximation of the engine's connection validation, used for
-	    live feedback while dragging a connector. */
-	bool canConnect(const proto::Connection& connection) const;
-
-private:
-	proto::GraphSnapshot data;
-};
-
-//==============================================================================
 /** Engine-side settings fetched once after connecting. */
 struct EngineSettings
 {
@@ -52,37 +23,33 @@ struct EngineSettings
 	bool autoScalePluginWindows = false;
 };
 
-/** Talks to the engine process: spawns it, keeps the socket, and dispatches
-    events onto the message thread.
-*/
-class EngineClient final : private Thread
+/**
+ * Talks to the engine process: spawns it, keeps the socket, and pumps the
+ * event stream on a worker thread, dispatching state changes onto the GUI
+ * thread.
+ */
+class EngineClient final : public QThread
 {
+	Q_OBJECT
 public:
 	EngineClient();
 	~EngineClient() override;
 
 	/** Spawns the engine next to the running executable and connects to it. */
-	bool start();
+	bool launch();
 	void stop();
 
-	bool isConnected() const noexcept { return connected; }
+	bool isConnected() const noexcept;
 
-	/** Called (message thread) once the event stream is up and the initial
-	    plugin list and graph snapshot have been applied. */
-	std::function<void()> onConnected;
-
-	/** Called (message thread) after the engine's plugin list has changed. */
-	std::function<void()> onPluginListChanged;
-
-	//==============================================================================
+	//==========================================================================
 	// Graph document
 	void newGraph();
-	bool loadGraph(const String& path, String& error);
-	bool saveGraph(const String& path, String& error);
+	bool loadGraph(const QString& path, QString& error);
+	bool saveGraph(const QString& path, QString& error);
 	void clearGraph();
 	EngineSettings getSettings();
 
-	//==============================================================================
+	//==========================================================================
 	// Engine options
 	void showAudioSettings();
 	void setDoublePrecision(bool enabled);
@@ -94,7 +61,7 @@ public:
 	    started, 2 if a scan is already in progress. */
 	int scanPlugins();
 
-	//==============================================================================
+	//==========================================================================
 	// Graph topology
 	void addPlugin(const proto::PluginDescription& plugin, double x, double y);
 	void removeNode(std::uint32_t uid);
@@ -103,55 +70,65 @@ public:
 	void removeConnection(const proto::Connection& connection);
 	void setNodePosition(std::uint32_t uid, double x, double y);
 
-	//==============================================================================
+	//==========================================================================
 	// IO endpoints
-	void addIOEndpoint(const String& name, int numChannels, bool isInput);
-	void removeIOEndpoint(const Uuid& id, bool isInput);
-	void setIOEndpointName(const Uuid& id, const String& name, bool isInput);
-	void setIOEndpointChannels(const Uuid& id, int numChannels, bool isInput);
+	void addIOEndpoint(const QString& name, int numChannels, bool isInput);
+	void removeIOEndpoint(const QString& id, bool isInput);
+	void setIOEndpointName(const QString& id, const QString& name, bool isInput);
+	void setIOEndpointChannels(const QString& id, int numChannels, bool isInput);
 
-	//==============================================================================
+	//==========================================================================
 	// Plugin windows
 	void openPluginWindow(std::uint32_t uid, int windowType);
 	void closeAllPluginWindows();
 
-	//==============================================================================
+	//==========================================================================
 	// Misc
 	void toggleBypass(std::uint32_t uid);
-	bool savePluginState(std::uint32_t uid, String& outBase64);
-	void loadPluginState(std::uint32_t uid, const String& base64);
+	bool savePluginState(std::uint32_t uid, QString& outBase64);
+	void loadPluginState(std::uint32_t uid, const QString& base64);
 
-	//==============================================================================
-	GraphMirror mirror;
-	std::vector<proto::PluginDescription> plugins;
+	GraphMirror& graphMirror();
+	std::vector<proto::PluginDescription>& plugins();
 
-	std::function<void(const proto::PluginDescription&, const String&)> onPluginCreateFailed;
-	std::function<void()> onEngineLost;
+signals:
+	/** Emitted once the event stream is up and the initial
+	    plugin list and graph snapshot have been applied. */
+	void engineConnected();
+
+	/** Emitted after the engine's plugin list has changed. */
+	void pluginListChanged();
+
+	/** Emitted when the engine failed to create a plugin. */
+	void pluginCreateFailed(const QString& name, const QString& formatName, const QString& error);
+
+	/** Emitted when the event stream ended on its own. */
+	void engineLost();
 
 private:
-	//==============================================================================
 	void run() override;
 
 	// Serves the event stream and fetches the initial state. Returns false if
 	// the socket file turned out to be stale (a leftover of a dead engine that
-	// never answers), so the caller can delete it and wait for a fresh one.
+	// never answers), so the caller can wait and re-probe.
 	bool pumpEvents();
 
 	void handleEvent(proto::EngineEvent event);
 	void notifyEngineLost();
 
-	//==============================================================================
-	ChildProcess engineProcess;
+	// Posts fn onto the GUI thread, guarded against a destroyed client.
+	void toGuiThread(std::function<void()> fn);
 
-	std::shared_ptr<grpc::Channel> channel;
-	std::unique_ptr<proto::Engine::Stub> stub;
-	std::unique_ptr<grpc::ClientContext> eventsContext;
+	std::unique_ptr<QProcess> _engineProcess;
+	std::shared_ptr<grpc::Channel> _channel;
+	std::unique_ptr<proto::Engine::Stub> _stub;
+	std::unique_ptr<grpc::ClientContext> _eventsContext;
+	std::atomic<bool> _connected{false};
 
-	std::atomic<bool> connected{false};
-
-	// flipped off in the destructor so message-thread callbacks queued during
+	// flipped off in the destructor so GUI-thread callbacks queued during
 	// shutdown don't touch a destroyed client
-	std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+	std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
 
-	JUCE_DECLARE_NON_COPYABLE(EngineClient)
+	GraphMirror _mirror;
+	std::vector<proto::PluginDescription> _plugins;
 };

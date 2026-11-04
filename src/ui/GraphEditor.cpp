@@ -1,0 +1,555 @@
+#include "GraphEditor.h"
+
+#include <QNodeFlow/GlobalNodeItem.h>
+#include <QNodeFlow/NodeItem.h>
+#include <QNodeFlow/NodeView.h>
+#include <QNodeFlow/PortItem.h>
+
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QRandomGenerator>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+using QNodeFlow::NodeItem;
+using QNodeFlow::NodeView;
+
+namespace {
+constexpr double CANVAS_WIDTH = 1920.0;
+constexpr double CANVAS_HEIGHT = 1080.0;
+constexpr std::uint32_t GLOBAL_INPUT_UID = 0;
+constexpr std::uint32_t GLOBAL_OUTPUT_UID = 0xFFFFFFFFu;
+constexpr int MIDI_CHANNEL = 255;
+} // namespace
+
+GraphEditor::GraphEditor(EngineClient& c, QWidget* parent)
+    : QWidget(parent), _client(c), _view(NodeView::create<std::uint32_t>(this))
+{
+	auto* layout = new QVBoxLayout(this);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->addWidget(_view);
+
+	_view->setCanvasSize(CANVAS_WIDTH, CANVAS_HEIGHT);
+	setAcceptDrops(true);
+
+	// The mouse release on the viewport ends a node drag.
+	_view->viewport()->installEventFilter(this);
+
+	// clang-format off
+	connect(_view, &NodeView::nodeAdded, this, &GraphEditor::onNodeAdded);
+	connect(_view, &NodeView::nodeRemoved, this, &GraphEditor::onNodeRemoved);
+
+	connect(_view, &NodeView::connectionAdded, this, &GraphEditor::onConnectionAdded);
+	connect(_view, &NodeView::connectionRemoved, this, &GraphEditor::onConnectionRemoved);
+
+	connect(_view, &NodeView::nodeDoubleClicked, this, &GraphEditor::onNodeDoubleClicked);
+	connect(_view, &NodeView::nodeContextMenuRequested, this, &GraphEditor::onNodeContextMenuRequested);
+
+	connect(&_client.graphMirror(), &GraphMirror::changed, this, &GraphEditor::syncWithMirror);
+	// clang-format on
+
+	syncWithMirror();
+}
+
+void GraphEditor::createPlugin(const proto::PluginDescription& plugin, const QPointF& scenePosition)
+{
+	_client.addPlugin(plugin, scenePosition.x() / CANVAS_WIDTH, scenePosition.y() / CANVAS_HEIGHT);
+}
+
+QPointF GraphEditor::randomVisibleScenePosition() const
+{
+	const auto center = _view->mapToScene(_view->viewport()->rect().center());
+	const auto dx = static_cast<double>(QRandomGenerator::global()->bounded(600)) - 300.0;
+	const auto dy = static_cast<double>(QRandomGenerator::global()->bounded(300)) - 150.0;
+	return center + QPointF(dx, dy);
+}
+
+bool GraphEditor::eventFilter(QObject* watched, QEvent* event)
+{
+	if (event->type() == QEvent::MouseButtonRelease)
+		finishNodeDrag();
+
+	return QWidget::eventFilter(watched, event);
+}
+
+void GraphEditor::dragEnterEvent(QDragEnterEvent* event)
+{
+	if (event->mimeData()->hasUrls() && event->mimeData()->urls().size() == 1)
+	{
+		const auto& url = event->mimeData()->urls().first();
+		if (url.isLocalFile() &&
+		    QFileInfo(url.toLocalFile()).suffix() == QStringLiteral("filtergraph"))
+			event->acceptProposedAction();
+	}
+}
+
+void GraphEditor::dropEvent(QDropEvent* event)
+{
+	if (event->mimeData()->hasUrls() && !event->mimeData()->urls().isEmpty())
+	{
+		const auto& url = event->mimeData()->urls().first();
+		if (url.isLocalFile())
+		{
+			emit graphFileDropped(url.toLocalFile());
+			event->acceptProposedAction();
+		}
+	}
+}
+
+void GraphEditor::onNodeAdded(const QVariant& id)
+{
+	_viewNodes.append(id.toUInt());
+}
+
+void GraphEditor::onNodeRemoved(const QVariant& id)
+{
+	const auto uid = id.toUInt();
+	_viewNodes.removeOne(uid);
+	if (!_syncing)
+		_client.removeNode(uid);
+}
+
+void GraphEditor::onConnectionAdded(const QVariant& sourceId,
+                                    int sourcePort,
+                                    const QVariant& destinationId,
+                                    int destinationPort)
+{
+	const auto source = sourceId.toUInt();
+	const auto destination = destinationId.toUInt();
+
+	proto::Connection connection;
+	connection.set_source_node(source);
+	connection.set_source_channel(channelForPort(source, false, sourcePort));
+	connection.set_destination_node(destination);
+	connection.set_destination_channel(channelForPort(destination, true, destinationPort));
+
+	if (_syncing)
+	{
+		_viewConnections.append(connection);
+		return;
+	}
+
+	if (!validateConnection(connection))
+	{
+		_view->removeConnection(source, sourcePort, destination, destinationPort);
+		QMessageBox::warning(this, tr("Connection refused"), tr("These ports cannot be connected."));
+		return;
+	}
+
+	_viewConnections.append(connection);
+	_client.addConnection(toEngineConnection(connection));
+}
+
+void GraphEditor::onConnectionRemoved(const QVariant& sourceId,
+                                      int sourcePort,
+                                      const QVariant& destinationId,
+                                      int destinationPort)
+{
+	const auto source = sourceId.toUInt();
+	const auto destination = destinationId.toUInt();
+
+	proto::Connection connection;
+	connection.set_source_node(source);
+	connection.set_source_channel(channelForPort(source, false, sourcePort));
+	connection.set_destination_node(destination);
+	connection.set_destination_channel(channelForPort(destination, true, destinationPort));
+
+	if (const auto iter =
+	        std::find_if(_viewConnections.begin(), _viewConnections.end(),
+	                     [&connection](const auto& c) { return connectionEquals(c, connection); });
+	    iter != _viewConnections.end())
+		_viewConnections.erase(iter);
+
+	if (!_syncing)
+		_client.removeConnection(toEngineConnection(connection));
+}
+
+void GraphEditor::onNodeDoubleClicked(const QVariant& id)
+{
+	_client.openPluginWindow(id.toUInt(), proto::PLUGIN_WINDOW_TYPE_NORMAL);
+}
+
+void GraphEditor::onNodeContextMenuRequested(const QVariant& id, const QPoint& globalPosition)
+{
+	auto uid = id.toUInt();
+	QMenu menu(this);
+
+	menu.addAction(tr("Delete this filter"), [this, uid] { _client.removeNode(uid); });
+	menu.addAction(tr("Disconnect all pins"), [this, uid] { _client.disconnectNode(uid); });
+	menu.addAction(tr("Toggle Bypass"), [this, uid] { _client.toggleBypass(uid); });
+
+	menu.addSeparator();
+
+	menu.addAction(tr("Show plugin GUI"), [this, uid]
+	               { _client.openPluginWindow(uid, (int)proto::PLUGIN_WINDOW_TYPE_NORMAL); });
+	menu.addAction(tr("Show all programs"), [this, uid]
+	               { _client.openPluginWindow(uid, (int)proto::PLUGIN_WINDOW_TYPE_PROGRAMS); });
+	menu.addAction(tr("Show all parameters"), [this, uid]
+	               { _client.openPluginWindow(uid, (int)proto::PLUGIN_WINDOW_TYPE_GENERIC); });
+	menu.addAction(tr("Show debug log"), [this, uid]
+	               { _client.openPluginWindow(uid, (int)proto::PLUGIN_WINDOW_TYPE_DEBUGGER); });
+
+	menu.addSeparator();
+
+	menu.addAction(tr("Configure Audio I/O"), [this, uid]
+	               { _client.openPluginWindow(uid, (int)proto::PLUGIN_WINDOW_TYPE_AUDIO_IO); });
+
+	menu.addAction(tr("Test state save/load"),
+	               [this, uid]
+	               {
+		               QString state;
+		               if (_client.savePluginState(uid, state))
+			               _client.loadPluginState(uid, state);
+	               });
+
+	menu.addSeparator();
+
+	menu.addAction(tr("Save plugin state"),
+	               [this, uid]
+	               {
+		               const auto file =
+		                   QFileDialog::getSaveFileName(this, tr("Save plugin state"));
+		               if (file.isEmpty())
+			               return;
+
+		               QString state;
+		               if (!_client.savePluginState(uid, state))
+			               return;
+
+		               const auto data = QByteArray::fromBase64(state.toLatin1());
+		               if (auto out = QFile(file); out.open(QIODevice::WriteOnly))
+			               out.write(data);
+	               });
+
+	menu.addAction(tr("Load plugin state"),
+	               [this, uid]
+	               {
+		               const auto file =
+		                   QFileDialog::getOpenFileName(this, tr("Load plugin state"));
+		               if (file.isEmpty())
+			               return;
+
+		               if (auto in = QFile(file); in.open(QIODevice::ReadOnly))
+			               _client.loadPluginState(uid, QString::fromLatin1(in.readAll().toBase64()));
+	               });
+
+	menu.exec(globalPosition);
+}
+
+void GraphEditor::syncWithMirror()
+{
+	_syncing = true;
+	syncNodes();
+	syncGlobalEndpoints();
+	syncConnections();
+	_syncing = false;
+}
+
+void GraphEditor::syncNodes()
+{
+	// Drop nodes that are gone from the mirror.
+	for (int i = _viewNodes.size() - 1; i >= 0; --i)
+		if (_client.graphMirror().findNode(_viewNodes[i]) == nullptr)
+			_view->removeNode(_viewNodes[i]);
+
+	for (const auto& node : _client.graphMirror().model().nodes())
+	{
+		auto* item = _view->findNode(node.uid());
+		const auto& info = node.processor();
+
+		const int expectedIns = info.num_ins() + (info.accepts_midi() ? 1 : 0);
+		const int expectedOuts = info.num_outs() + (info.produces_midi() ? 1 : 0);
+
+		if (item != nullptr &&
+		    (item->inputsCount() != expectedIns || item->outputsCount() != expectedOuts))
+		{
+			// The port set changed: rebuild the node on the next pass.
+			_view->removeNode(node.uid());
+			item = nullptr;
+		}
+
+		if (item == nullptr)
+		{
+			item = _view->addNode(node.uid(), nodeTitle(node));
+
+			for (int i = 0; i < info.num_ins(); ++i)
+				item->addInputPort(QString::number(i + 1));
+			if (info.accepts_midi())
+				item->addInputPort("MIDI");
+
+			for (int i = 0; i < info.num_outs(); ++i)
+				item->addOutputPort(QString::number(i + 1));
+			if (info.produces_midi())
+				item->addOutputPort("MIDI");
+
+			connect(item, &NodeItem::positionChanged, this,
+			        [this, uid = node.uid()] { nodePositionChanged(uid); });
+		}
+
+		if (node.uid() != _draggingUid)
+			item->setPos(node.x() * CANVAS_WIDTH - item->width() / 2,
+			             node.y() * CANVAS_HEIGHT - item->height() / 2);
+	}
+}
+
+void GraphEditor::syncGlobalEndpoints()
+{
+	const auto& model = _client.graphMirror().model();
+
+	// System inputs: the global input node's output ports.
+	const auto inputPortsDiffer = [&]
+	{
+		auto* node = _view->globalInputNode();
+		if (node == nullptr || node->outputsCount() != (int)model.inputs().size())
+			return true;
+
+		for (int i = 0; i < node->outputsCount(); ++i)
+			if (node->outputPort(i)->name() != QString::fromStdString(model.inputs()[i].name()))
+				return true;
+
+		return false;
+	};
+
+	if (inputPortsDiffer())
+	{
+		if (_view->globalInputNode() != nullptr)
+			_view->removeGlobalInputNode();
+
+		auto* node = _view->addGlobalInputNode(GLOBAL_INPUT_UID, "Inputs");
+		for (const auto& endpoint : model.inputs())
+			node->addOutputPort(QString::fromStdString(endpoint.name()));
+	}
+
+	// System outputs: the global output node's input ports.
+	const auto outputPortsDiffer = [&]
+	{
+		auto* node = _view->globalOutputNode();
+		if (node == nullptr || node->inputsCount() != (int)model.outputs().size())
+			return true;
+
+		for (int i = 0; i < node->inputsCount(); ++i)
+			if (node->inputPort(i)->name() != QString::fromStdString(model.outputs()[i].name()))
+				return true;
+
+		return false;
+	};
+
+	if (outputPortsDiffer())
+	{
+		if (_view->globalOutputNode() != nullptr)
+			_view->removeGlobalOutputNode();
+
+		auto* node = _view->addGlobalOutputNode(GLOBAL_OUTPUT_UID, "Outputs");
+		for (const auto& endpoint : model.outputs())
+			node->addInputPort(QString::fromStdString(endpoint.name()));
+	}
+}
+
+void GraphEditor::syncConnections()
+{
+	const auto& model = _client.graphMirror().model();
+
+	// Drop view connections that are gone from the mirror.
+	for (int i = _viewConnections.size() - 1; i >= 0; --i)
+	{
+		const auto& connection = _viewConnections[i];
+
+		if (!_client.graphMirror().isConnected(toEngineConnection(connection)))
+		{
+			_view->removeConnection(
+			    connection.source_node(),
+			    portIndexForChannel(connection.source_node(), false, connection.source_channel()),
+			    connection.destination_node(),
+			    portIndexForChannel(connection.destination_node(), true,
+			                        connection.destination_channel()));
+			_viewConnections.removeAt(i);
+		}
+	}
+
+	for (const auto& c : model.connections())
+	{
+		proto::Connection connection;
+		connection.set_source_node(toViewNodeUid(c.source_node()));
+		connection.set_source_channel(c.source_channel());
+		connection.set_destination_node(toViewNodeUid(c.destination_node()));
+		connection.set_destination_channel(c.destination_channel());
+
+		if (findConnection(_viewConnections, connection))
+			continue;
+
+		_view->addConnection(
+		    connection.source_node(),
+		    portIndexForChannel(connection.source_node(), false, connection.source_channel()),
+		    connection.destination_node(),
+		    portIndexForChannel(connection.destination_node(), true,
+		                        connection.destination_channel()));
+	}
+}
+
+void GraphEditor::nodePositionChanged(std::uint32_t uid)
+{
+	if (_syncing)
+		return;
+
+	_draggingUid = uid;
+
+	const auto* node = _view->findNode(uid);
+	if (node == nullptr)
+		return;
+
+	const auto center = node->pos() + QPointF(node->width() / 2, node->height() / 2);
+	_client.graphMirror().setNodePositionLocal(uid, center.x() / CANVAS_WIDTH,
+	                                           center.y() / CANVAS_HEIGHT);
+}
+
+void GraphEditor::finishNodeDrag()
+{
+	if (_draggingUid == 0)
+		return;
+
+	const auto uid = _draggingUid;
+	_draggingUid = 0;
+
+	const auto* node = _view->findNode(uid);
+	if (node == nullptr)
+		return;
+
+	const auto center = node->pos() + QPointF(node->width() / 2, node->height() / 2);
+	_client.setNodePosition(uid, center.x() / CANVAS_WIDTH, center.y() / CANVAS_HEIGHT);
+}
+
+QString GraphEditor::nodeTitle(const proto::Node& node) const
+{
+	if (!node.has_plugin())
+		return QStringLiteral("node");
+
+	auto title = QString::fromStdString(node.plugin().name());
+
+	if (!node.plugin().format_name().empty())
+		title += QStringLiteral(" (") + QString::fromStdString(node.plugin().format_name()) + ')';
+
+	return title;
+}
+
+bool GraphEditor::validateConnection(const proto::Connection& viewConnection) const
+{
+	const auto& model = _client.graphMirror().model();
+
+	if (_client.graphMirror().isConnected(toEngineConnection(viewConnection)))
+		return false;
+
+	bool sourceValid = false;
+	bool destinationValid = false;
+
+	const auto sourceChannel = viewConnection.source_channel();
+	const auto destinationChannel = viewConnection.destination_channel();
+
+	if (viewConnection.source_node() == GLOBAL_INPUT_UID)
+	{
+		sourceValid = sourceChannel >= 0 && sourceChannel < (int)model.inputs().size();
+	}
+	else if (const auto* source = _client.graphMirror().findNode(viewConnection.source_node()))
+	{
+		const auto& info = source->processor();
+		sourceValid = sourceChannel == MIDI_CHANNEL
+		                  ? info.produces_midi()
+		                  : (sourceChannel >= 0 && sourceChannel < info.num_outs());
+	}
+
+	if (viewConnection.destination_node() == GLOBAL_OUTPUT_UID)
+	{
+		destinationValid =
+		    destinationChannel >= 0 && destinationChannel < (int)model.outputs().size();
+	}
+	else if (const auto* destination =
+	             _client.graphMirror().findNode(viewConnection.destination_node()))
+	{
+		const auto& info = destination->processor();
+		destinationValid = destinationChannel == MIDI_CHANNEL
+		                       ? info.accepts_midi()
+		                       : (destinationChannel >= 0 && destinationChannel < info.num_ins());
+	}
+
+	return sourceValid && destinationValid;
+}
+
+int GraphEditor::channelForPort(std::uint32_t viewUid, bool isInput, int portIndex) const
+{
+	if (viewUid == GLOBAL_INPUT_UID || viewUid == GLOBAL_OUTPUT_UID)
+		return portIndex;
+
+	if (const auto* node = _client.graphMirror().findNode(viewUid))
+	{
+		const auto& info = node->processor();
+		if (isInput)
+		{
+			if (portIndex == info.num_ins() && info.accepts_midi())
+				return MIDI_CHANNEL;
+		}
+		else if (portIndex == info.num_outs() && info.produces_midi())
+		{
+			return MIDI_CHANNEL;
+		}
+	}
+
+	return portIndex;
+}
+
+int GraphEditor::portIndexForChannel(std::uint32_t viewUid, bool isInput, int channel) const
+{
+	if (channel != MIDI_CHANNEL)
+		return channel;
+
+	if (const auto* node = _client.graphMirror().findNode(viewUid))
+		return isInput ? node->processor().num_ins() : node->processor().num_outs();
+
+	return channel;
+}
+
+std::uint32_t GraphEditor::toViewNodeUid(std::uint32_t engineUid) const
+{
+	if (engineUid == globalOutputEngineUid())
+		return GLOBAL_OUTPUT_UID;
+	return engineUid;
+}
+
+std::uint32_t GraphEditor::toEngineNodeUid(std::uint32_t viewUid) const
+{
+	if (viewUid == GLOBAL_OUTPUT_UID)
+		return globalOutputEngineUid();
+	return viewUid;
+}
+
+std::uint32_t GraphEditor::globalOutputEngineUid() const
+{
+	return (std::uint32_t)_client.graphMirror().model().nodes().size() + 1;
+}
+
+proto::Connection GraphEditor::toEngineConnection(const proto::Connection& viewConnection) const
+{
+	proto::Connection connection = viewConnection;
+	connection.set_source_node(toEngineNodeUid(viewConnection.source_node()));
+	connection.set_destination_node(toEngineNodeUid(viewConnection.destination_node()));
+	return connection;
+}
+
+bool GraphEditor::connectionEquals(const proto::Connection& a, const proto::Connection& b)
+{
+	return a.source_node() == b.source_node() && a.source_channel() == b.source_channel() &&
+	       a.destination_node() == b.destination_node() &&
+	       a.destination_channel() == b.destination_channel();
+}
+
+bool GraphEditor::findConnection(const QList<proto::Connection>& list,
+                                 const proto::Connection& connection)
+{
+	return std::any_of(list.begin(), list.end(),
+	                   [&connection](const auto& c) { return connectionEquals(c, connection); });
+}
