@@ -30,6 +30,7 @@ message PluginDescription {
 message BusInfo {
   string name = 1;
   string layout = 2;
+  repeated string channels = 4;
 }
 
 message ProcessorInfo {

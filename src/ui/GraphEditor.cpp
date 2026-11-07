@@ -267,8 +267,25 @@ void GraphEditor::syncNodes()
 		const int expectedIns = info.num_ins() + (info.accepts_midi() ? 1 : 0);
 		const int expectedOuts = info.num_outs() + (info.produces_midi() ? 1 : 0);
 
-		if (item != nullptr &&
-		    (item->inputsCount() != expectedIns || item->outputsCount() != expectedOuts))
+		const auto labelsDiffer = [&]
+		{
+			for (int i = 0; i < info.num_ins(); ++i)
+				if (item->inputPort(i)->name() != portLabel(info, true, i))
+					return true;
+			if (info.accepts_midi() && item->inputPort(info.num_ins())->name() != "MIDI")
+				return true;
+
+			for (int i = 0; i < info.num_outs(); ++i)
+				if (item->outputPort(i)->name() != portLabel(info, false, i))
+					return true;
+			if (info.produces_midi() && item->outputPort(info.num_outs())->name() != "MIDI")
+				return true;
+
+			return false;
+		};
+
+		if (item != nullptr && (item->inputsCount() != expectedIns ||
+		                        item->outputsCount() != expectedOuts || labelsDiffer()))
 		{
 			// The port set changed: rebuild the node on the next pass.
 			_view->removeNode(node.uid());
@@ -280,12 +297,12 @@ void GraphEditor::syncNodes()
 			item = _view->addNode(node.uid(), nodeTitle(node));
 
 			for (int i = 0; i < info.num_ins(); ++i)
-				item->addInputPort(QString::number(i + 1));
+				item->addInputPort(portLabel(info, true, i));
 			if (info.accepts_midi())
 				item->addInputPort("MIDI");
 
 			for (int i = 0; i < info.num_outs(); ++i)
-				item->addOutputPort(QString::number(i + 1));
+				item->addOutputPort(portLabel(info, false, i));
 			if (info.produces_midi())
 				item->addOutputPort("MIDI");
 
@@ -436,6 +453,34 @@ QString GraphEditor::nodeTitle(const proto::Node& node) const
 		title += QStringLiteral(" (") + QString::fromStdString(node.plugin().format_name()) + ')';
 
 	return title;
+}
+
+QString GraphEditor::portLabel(const proto::ProcessorInfo& info, bool isInput, int portIndex) const
+{
+	const auto& buses = isInput ? info.input_buses() : info.output_buses();
+
+	int busStartIndex = 0;
+	for (int busIndex = 0; busIndex < buses.size(); ++busIndex)
+	{
+		const auto& bus = buses[busIndex];
+		if (portIndex < busStartIndex + bus.channels().size())
+		{
+			const int indexInBus = portIndex - busStartIndex;
+			QString name = indexInBus < bus.channels().size()
+			                   ? QString::fromStdString(bus.channels(indexInBus))
+			                   : QString::number(indexInBus + 1);
+			if (busIndex > 0)
+			{
+				const QString prefix =
+				    buses.size() > 2 ? QString("AUX%1 ").arg(busIndex) : QStringLiteral("AUX ");
+				return prefix + name;
+			}
+			return name;
+		}
+		busStartIndex += bus.channels().size();
+	}
+
+	return QString::number(portIndex + 1);
 }
 
 bool GraphEditor::validateConnection(const proto::Connection& viewConnection) const

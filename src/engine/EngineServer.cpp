@@ -38,10 +38,12 @@ static proto::BusInfo toProto(const AudioProcessor::Bus& bus)
 	proto::BusInfo result;
 	const auto& layout = bus.getCurrentLayout();
 	result.set_name(bus.getName().toStdString());
-	result.set_layout(
-	    layout.isDisabled() ? std::string{"disabled"}
-	                        : layout.getSpeakerArrangementAsString().toStdString()
-	);
+	result.set_layout(layout.isDisabled() ? std::string{"disabled"}
+	                                      : layout.getSpeakerArrangementAsString().toStdString());
+	if (!layout.isDisabled())
+		for (int i = 0; i < bus.getNumberOfChannels(); ++i)
+			result.add_channels(
+			    AudioChannelSet::getChannelTypeName(layout.getTypeOfChannel(i)).toStdString());
 	return result;
 }
 

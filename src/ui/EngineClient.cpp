@@ -49,7 +49,10 @@ void EngineClient::stop()
 
 	// Kill the engine we started so its socket goes away.
 	if (_engineProcess != nullptr && _engineProcess->state() == QProcess::Running)
-		_engineProcess->kill();
+	{
+		_engineProcess->terminate();
+		_engineProcess->waitForFinished(5000);
+	}
 
 	requestInterruption();
 	wait(2000);

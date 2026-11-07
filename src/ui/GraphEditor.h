@@ -65,6 +65,8 @@ private:
 	void finishNodeDrag();
 
 	QString nodeTitle(const proto::Node& node) const;
+	QString portLabel(const proto::ProcessorInfo& info, bool isInput, int portIndex) const;
+
 	bool validateConnection(const proto::Connection& viewConnection) const;
 
 	int channelForPort(std::uint32_t viewUid, bool isInput, int portIndex) const;
