@@ -4,13 +4,7 @@
 
 #include <grpcpp/server_builder.h>
 
-ApplicationCommandManager& getCommandManager();
 ApplicationProperties& getAppProperties();
-
-namespace CommandIDs
-{
-extern const int showAudioSettings;
-} // namespace CommandIDs
 
 static proto::PluginDescription toProto(const PluginDescription& plugin)
 {
@@ -82,6 +76,18 @@ static proto::GraphSnapshot toProto(const PluginGraph& graph)
 		if (const auto* plugin = dynamic_cast<AudioPluginInstance*>(node->getProcessor()))
 			*n.mutable_plugin() = toProto(plugin->getPluginDescription());
 
+		// the global I/O nodes are regular graph nodes (AudioGraphIOProcessor
+		// instances); tell the client which ones they are
+		if (const auto* io = dynamic_cast<AudioProcessorGraph::AudioGraphIOProcessor*>(node->getProcessor()))
+		{
+			n.set_is_io_node(true);
+
+			if (io->getType() == AudioProcessorGraph::AudioGraphIOProcessor::audioInputNode)
+				result.set_global_input_node(node->nodeID.uid);
+			else if (io->getType() == AudioProcessorGraph::AudioGraphIOProcessor::audioOutputNode)
+				result.set_global_output_node(node->nodeID.uid);
+		}
+
 		*n.mutable_processor() = toProto(node->getProcessor());
 		n.set_bypassed(node->isBypassed());
 	}
@@ -100,7 +106,6 @@ static proto::GraphSnapshot toProto(const PluginGraph& graph)
 		auto& in = *result.add_inputs();
 		in.set_id(input.id.toString().toStdString());
 		in.set_name(input.name.toStdString());
-		in.set_num_channels(input.numChannels);
 	}
 
 	for (const auto& output : graph.outputs)
@@ -108,7 +113,6 @@ static proto::GraphSnapshot toProto(const PluginGraph& graph)
 		auto& out = *result.add_outputs();
 		out.set_id(output.id.toString().toStdString());
 		out.set_name(output.name.toStdString());
-		out.set_num_channels(output.numChannels);
 	}
 
 	if (graph.getFile().existsAsFile())
@@ -320,15 +324,41 @@ grpc::Status EngineServer::AddConnection(grpc::ServerContext*,
 {
 	const auto connection = request->connection();
 
-	onMessageThread(
-	    [this, connection]
-	    {
-		    graph.graph.addConnection(
-		        {{toNodeID(connection.source_node()), connection.source_channel()},
-		         {toNodeID(connection.destination_node()), connection.destination_channel()}});
-	    });
+	const auto added = runOnMessageThread(
+	                       [this, connection]
+	                       {
+	                           const auto result =
+	                               graph.graph.addConnection(
+	                                   {{toNodeID(connection.source_node()), connection.source_channel()},
+	                                    {toNodeID(connection.destination_node()),
+	                                     connection.destination_channel()}});
 
-	response->set_added(true);
+	                           // DIAG (temporary): remove once the no-audio issue is resolved
+	                           const auto& layout = graph.graph.getBusesLayout();
+
+	                           std::cerr << "AddConnection[diag] src=" << connection.source_node()
+	                                     << " ch=" << connection.source_channel()
+	                                     << " dst=" << connection.destination_node()
+	                                     << " ch=" << connection.destination_channel()
+	                                     << " ok=" << result
+	                                     << " nodes=" << graph.graph.getNodes().size()
+	                                     << " connections=" << graph.graph.getConnections().size()
+	                                     << " layoutIn=" << layout.inputBuses[0].size()
+	                                     << " layoutOut=" << layout.outputBuses[0].size();
+
+	                           for (auto* n : graph.graph.getNodes())
+	                               if (const auto* g =
+	                                       dynamic_cast<AudioProcessorGraph::AudioGraphIOProcessor*>(n->getProcessor()))
+	                                   std::cerr << " ioNode type=" << (int)g->getType()
+	                                                 << " uid=" << n->nodeID.uid;
+
+	                           std::cerr << std::endl;
+
+	                           return result;
+	                       })
+	                       .get();
+
+	response->set_added(added);
 	return grpc::Status::OK;
 }
 
@@ -374,8 +404,7 @@ grpc::Status EngineServer::AddIOEndpoint(grpc::ServerContext*,
 	const auto id = runOnMessageThread(
 	                   [this, request]
 	                   {
-	                   return graph.addIOEndpoint(request->name(), request->channels(),
-	                                               request->is_input());
+	                   return graph.addIOEndpoint(request->name(), request->is_input());
 	                   })
 	                   .get();
 
@@ -411,23 +440,6 @@ grpc::Status EngineServer::SetIOEndpointName(grpc::ServerContext*,
 	    [this, endpointID, name, isInput]
 	    {
 		    graph.setIOEndpointName(Uuid{endpointID}, name, isInput);
-	    });
-
-	return grpc::Status::OK;
-}
-
-grpc::Status EngineServer::SetIOEndpointChannels(grpc::ServerContext*,
-                                                 const proto::SetIOEndpointChannelsRequest* request,
-                                                 proto::SetIOEndpointChannelsResponse*)
-{
-	const auto endpointID = request->endpoint_id();
-	const auto channels = request->channels();
-	const auto isInput = request->is_input();
-
-	onMessageThread(
-	    [this, endpointID, channels, isInput]
-	    {
-		    graph.setIOEndpointChannels(Uuid{endpointID}, channels, isInput);
 	    });
 
 	return grpc::Status::OK;
@@ -576,20 +588,8 @@ grpc::Status EngineServer::ClearGraph(grpc::ServerContext*,
                                       const proto::ClearGraphRequest*,
                                       proto::ClearGraphResponse* response)
 {
-	onMessageThread([this] { graph.clear(); });
+	onMessageThread([this] { graph.clear(); graph.ensureGlobalIONodes(); });
 	response->set_ok(true);
-	return grpc::Status::OK;
-}
-
-grpc::Status EngineServer::ShowAudioSettings(grpc::ServerContext*,
-                                             const proto::ShowAudioSettingsRequest*,
-                                             proto::ShowAudioSettingsResponse*)
-{
-	onMessageThread([]
-	                   {
-	                       getCommandManager().invokeDirectly(CommandIDs::showAudioSettings, false);
-	                   });
-
 	return grpc::Status::OK;
 }
 

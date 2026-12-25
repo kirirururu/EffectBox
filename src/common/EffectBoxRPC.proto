@@ -60,7 +60,6 @@ message SetNodePositionResponse {}
 
 message AddIOEndpointRequest {
   string name = 1;
-  int32 channels = 2;
   bool is_input = 3;
 }
 message AddIOEndpointResponse {
@@ -79,13 +78,6 @@ message SetIOEndpointNameRequest {
   bool is_input = 3;
 }
 message SetIOEndpointNameResponse {}
-
-message SetIOEndpointChannelsRequest {
-  string endpoint_id = 1;
-  int32 channels = 2;
-  bool is_input = 3;
-}
-message SetIOEndpointChannelsResponse {}
 
 message OpenPluginWindowRequest {
   uint32 node_id = 1;
@@ -140,9 +132,6 @@ message ClearGraphResponse {
   bool ok = 1;
 }
 
-message ShowAudioSettingsRequest {}
-message ShowAudioSettingsResponse {}
-
 message SetDoublePrecisionRequest {
   bool enabled = 1;
 }
@@ -196,7 +185,6 @@ service Engine {
   rpc AddIOEndpoint (AddIOEndpointRequest) returns (AddIOEndpointResponse);
   rpc RemoveIOEndpoint (RemoveIOEndpointRequest) returns (RemoveIOEndpointResponse);
   rpc SetIOEndpointName (SetIOEndpointNameRequest) returns (SetIOEndpointNameResponse);
-  rpc SetIOEndpointChannels (SetIOEndpointChannelsRequest) returns (SetIOEndpointChannelsResponse);
   rpc OpenPluginWindow (OpenPluginWindowRequest) returns (OpenPluginWindowResponse);
   rpc CloseAllPluginWindows (CloseAllPluginWindowsRequest) returns (CloseAllPluginWindowsResponse);
   rpc ToggleBypass (ToggleBypassRequest) returns (ToggleBypassResponse);
@@ -206,7 +194,6 @@ service Engine {
   rpc LoadGraph (LoadGraphRequest) returns (LoadGraphResponse);
   rpc SaveGraph (SaveGraphRequest) returns (SaveGraphResponse);
   rpc ClearGraph (ClearGraphRequest) returns (ClearGraphResponse);
-  rpc ShowAudioSettings (ShowAudioSettingsRequest) returns (ShowAudioSettingsResponse);
   rpc SetDoublePrecision (SetDoublePrecisionRequest) returns (SetDoublePrecisionResponse);
   rpc SetAutoScalePluginWindows (SetAutoScalePluginWindowsRequest) returns (SetAutoScalePluginWindowsResponse);
   rpc GetSettings (GetSettingsRequest) returns (GetSettingsResponse);

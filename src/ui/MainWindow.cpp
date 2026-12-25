@@ -156,9 +156,6 @@ void MainWindow::buildMenus()
 
 	optionsMenu->addAction(tr("Edit Graph Inputs/Outputs..."), [this] { showGraphIOEditor(); });
 
-	optionsMenu->addAction(tr("Change the Audio Device Settings"), QKeySequence(Qt::CTRL | Qt::Key_A),
-	                       [this] { client.showAudioSettings(); });
-
 	doublePrecisionAction = optionsMenu->addAction(tr("Double Floating-Point Precision Rendering"));
 	doublePrecisionAction->setCheckable(true);
 	connect(doublePrecisionAction, &QAction::toggled, this,

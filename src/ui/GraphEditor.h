@@ -72,11 +72,10 @@ private:
 	int channelForPort(std::uint32_t viewUid, bool isInput, int portIndex) const;
 	int portIndexForChannel(std::uint32_t viewUid, bool isInput, int channel) const;
 
-	// The engine numbers the global output as (number of nodes + 1); the view
-	// uses a fixed id for it.
+	// The engine's global I/O nodes are regular graph nodes with their own
+	// uids (reported in the snapshot); the view uses fixed ids for them.
 	std::uint32_t toViewNodeUid(std::uint32_t engineUid) const;
 	std::uint32_t toEngineNodeUid(std::uint32_t viewUid) const;
-	std::uint32_t globalOutputEngineUid() const;
 
 	proto::Connection toEngineConnection(const proto::Connection& viewConnection) const;
 

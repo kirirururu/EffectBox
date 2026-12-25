@@ -1,6 +1,5 @@
 #include "GraphIODialog.h"
 
-#include <QComboBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -17,9 +16,6 @@ GraphIODialog::GraphIODialog(EngineClient& c) : client(c)
 	inputList = new QListWidget(this);
 	outputList = new QListWidget(this);
 	nameEditor = new QLineEdit(this);
-	channelsCombo = new QComboBox(this);
-	channelsCombo->addItem(tr("Mono"), 1);
-	channelsCombo->addItem(tr("Stereo"), 2);
 	removeButton = new QPushButton(tr("Remove"), this);
 	removeButton->setEnabled(false);
 
@@ -40,9 +36,7 @@ GraphIODialog::GraphIODialog(EngineClient& c) : client(c)
 	auto* bottomRow = new QGridLayout;
 	bottomRow->addWidget(new QLabel(tr("Name"), this), 0, 0);
 	bottomRow->addWidget(nameEditor, 0, 1);
-	bottomRow->addWidget(new QLabel(tr("Channels"), this), 0, 2);
-	bottomRow->addWidget(channelsCombo, 0, 3);
-	bottomRow->addWidget(removeButton, 0, 4);
+	bottomRow->addWidget(removeButton, 0, 2);
 
 	auto* root = new QVBoxLayout(this);
 	root->addLayout(topRow);
@@ -68,20 +62,6 @@ GraphIODialog::GraphIODialog(EngineClient& c) : client(c)
 
 		        client.setIOEndpointName(QString::fromStdString(eps[currentIndex].id()), text,
 		                                 currentIsInput);
-	        });
-
-	connect(channelsCombo, &QComboBox::currentIndexChanged, this,
-	        [this]
-	        {
-		        if (updatingUI)
-			        return;
-
-		        const auto& eps = endpoints(currentIsInput);
-		        if (currentIndex < 0 || currentIndex >= (int)eps.size())
-			        return;
-
-		        client.setIOEndpointChannels(QString::fromStdString(eps[currentIndex].id()),
-		                                     channelsCombo->currentData().toInt(), currentIsInput);
 	        });
 
 	connect(addInputButton, &QPushButton::clicked, this, [this] { addEndpoint(true); });
@@ -110,16 +90,9 @@ void GraphIODialog::updateEditingControls()
 	updatingUI = true;
 
 	if (currentIndex < 0 || currentIndex >= (int)eps.size())
-	{
 		nameEditor->clear();
-		channelsCombo->setCurrentIndex(-1);
-	}
 	else
-	{
-		const auto& endpoint = eps[currentIndex];
-		nameEditor->setText(QString::fromStdString(endpoint.name()));
-		channelsCombo->setCurrentIndex(endpoint.num_channels() == 2 ? 1 : 0);
-	}
+		nameEditor->setText(QString::fromStdString(eps[currentIndex].name()));
 
 	updatingUI = false;
 }
@@ -129,7 +102,7 @@ void GraphIODialog::addEndpoint(bool isInput)
 	const auto count = (int)endpoints(isInput).size();
 	const auto name = (isInput ? tr("Input ") : tr("Output ")) + QString::number(count + 1);
 
-	client.addIOEndpoint(name, 1, isInput);
+	client.addIOEndpoint(name, isInput);
 
 	// Select the new (last) endpoint when the engine's snapshot arrives.
 	if (isInput)
@@ -168,9 +141,7 @@ void GraphIODialog::refreshLists()
 		{
 			const auto id = QString::fromStdString(endpoint.id());
 
-			auto* item = new QListWidgetItem(
-			    QString::fromStdString(endpoint.name()) + "   (" +
-			    (endpoint.num_channels() == 2 ? tr("Stereo") : tr("Mono")) + ")");
+			auto* item = new QListWidgetItem(QString::fromStdString(endpoint.name()));
 			item->setData(Qt::UserRole, id);
 			list->addItem(item);
 

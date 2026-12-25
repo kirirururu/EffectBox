@@ -4,7 +4,6 @@
 
 #include <QDialog>
 
-class QComboBox;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
@@ -36,7 +35,6 @@ private:
 	QListWidget* inputList;
 	QListWidget* outputList;
 	QLineEdit* nameEditor;
-	QComboBox* channelsCombo;
 	QPushButton* removeButton;
 
 	bool currentIsInput = true;

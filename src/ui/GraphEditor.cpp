@@ -261,6 +261,10 @@ void GraphEditor::syncNodes()
 
 	for (const auto& node : _client.graphMirror().model().nodes())
 	{
+		// the global I/O nodes are rendered as the dedicated global in/out items
+		if (node.is_io_node())
+			continue;
+
 		auto* item = _view->findNode(node.uid());
 		const auto& info = node.processor();
 
@@ -374,20 +378,23 @@ void GraphEditor::syncConnections()
 	const auto& model = _client.graphMirror().model();
 
 	// Drop view connections that are gone from the mirror.
+	//
+	// Removing a connection from the view emits connectionRemoved, whose
+	// handler (while _syncing) already takes it out of _viewConnections, so
+	// only that bookkeeping happens here — a second removal would be a
+	// double-erase.
 	for (int i = _viewConnections.size() - 1; i >= 0; --i)
 	{
-		const auto& connection = _viewConnections[i];
+		// copy: the handler below erases the list element out from under us
+		const auto connection = _viewConnections[i];
 
 		if (!_client.graphMirror().isConnected(toEngineConnection(connection)))
-		{
 			_view->removeConnection(
 			    connection.source_node(),
 			    portIndexForChannel(connection.source_node(), false, connection.source_channel()),
 			    connection.destination_node(),
 			    portIndexForChannel(connection.destination_node(), true,
 			                        connection.destination_channel()));
-			_viewConnections.removeAt(i);
-		}
 	}
 
 	for (const auto& c : model.connections())
@@ -560,21 +567,26 @@ int GraphEditor::portIndexForChannel(std::uint32_t viewUid, bool isInput, int ch
 
 std::uint32_t GraphEditor::toViewNodeUid(std::uint32_t engineUid) const
 {
-	if (engineUid == globalOutputEngineUid())
+	const auto& model = _client.graphMirror().model();
+
+	if (engineUid == model.global_input_node())
+		return GLOBAL_INPUT_UID;
+	if (engineUid == model.global_output_node())
 		return GLOBAL_OUTPUT_UID;
+
 	return engineUid;
 }
 
 std::uint32_t GraphEditor::toEngineNodeUid(std::uint32_t viewUid) const
 {
-	if (viewUid == GLOBAL_OUTPUT_UID)
-		return globalOutputEngineUid();
-	return viewUid;
-}
+	const auto& model = _client.graphMirror().model();
 
-std::uint32_t GraphEditor::globalOutputEngineUid() const
-{
-	return (std::uint32_t)_client.graphMirror().model().nodes().size() + 1;
+	if (viewUid == GLOBAL_INPUT_UID)
+		return model.global_input_node();
+	if (viewUid == GLOBAL_OUTPUT_UID)
+		return model.global_output_node();
+
+	return viewUid;
 }
 
 proto::Connection GraphEditor::toEngineConnection(const proto::Connection& viewConnection) const

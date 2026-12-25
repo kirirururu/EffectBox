@@ -19,6 +19,7 @@ target_sources(EffectBoxEngine PRIVATE
 	PluginWindow.cpp
 	PluginDebugWindow.cpp
 	CustomPluginScanner.cpp
+	JackAudioEngine.cpp
 	EngineServer.cpp
 	EngineApp.cpp
 )
@@ -27,10 +28,9 @@ target_compile_definitions(EffectBoxEngine PRIVATE
 	JUCE_ALSA=0
 	JUCE_PIPEWIRE=0
 	JUCE_PULSEAUDIO=0
-	JUCE_JACK=1
+	JUCE_JACK=0
 	JUCE_DIRECTSOUND=0
 	JUCE_WASAPI=0
-	JUCE_JACK_CLIENT_NAME="EffectBox"
 
 	JUCE_CONTENT_SHARING=1
 	JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1
@@ -56,4 +56,5 @@ target_link_libraries(EffectBoxEngine PRIVATE
 	juce::juce_recommended_config_flags
 	juce::juce_recommended_lto_flags
 	juce::juce_recommended_warning_flags
+	jack
 )

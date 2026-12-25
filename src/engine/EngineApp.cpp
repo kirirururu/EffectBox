@@ -1,13 +1,9 @@
 #include "CustomPluginScanner.h"
 #include "EngineServer.h"
 #include "InternalPlugins.h"
+#include "JackAudioEngine.h"
 
 #include <memory>
-
-namespace CommandIDs {
-extern const int showAudioSettings;
-const int showAudioSettings = 0x30200;
-} // namespace CommandIDs
 
 extern const char* processUID;
 
@@ -124,66 +120,6 @@ private:
 };
 
 //==============================================================================
-class EngineCommands final : public ApplicationCommandTarget
-{
-public:
-	explicit EngineCommands(AudioDeviceManager& dm) : deviceManager(dm) { }
-
-	ApplicationCommandTarget* getNextCommandTarget() override { return nullptr; }
-
-	void getAllCommands(Array<CommandID>& commands) override
-	{
-		commands.add(CommandIDs::showAudioSettings);
-	}
-
-	void getCommandInfo(const CommandID commandID, ApplicationCommandInfo& result) override
-	{
-		if (commandID == CommandIDs::showAudioSettings)
-		{
-			result.setInfo("Change the Audio Device Settings", {}, "General", 0);
-			result.addDefaultKeypress('a', ModifierKeys::commandModifier);
-		}
-	}
-
-	bool perform(const InvocationInfo& info) override
-	{
-		if (info.commandID != CommandIDs::showAudioSettings)
-			return false;
-
-		auto* selector =
-		    new AudioDeviceSelectorComponent(deviceManager, 0, 256, 0, 256, true, true, true, false);
-		selector->setSize(500, 450);
-
-		DialogWindow::LaunchOptions options;
-		options.content.setOwned(selector);
-		options.dialogTitle = "Audio Settings";
-		options.dialogBackgroundColour =
-		    LookAndFeel::getDefaultLookAndFeel().findColour(ResizableWindow::backgroundColourId);
-		options.escapeKeyTriggersCloseButton = true;
-		options.useNativeTitleBar = false;
-		options.resizable = false;
-
-		options.create()->enterModalState(
-		    true,
-		    ModalCallbackFunction::create(
-		        [this](int)
-		        {
-			        getAppProperties().getUserSettings()->setValue(
-				    "audioDeviceState", deviceManager.createStateXml().get());
-			        getAppProperties().getUserSettings()->saveIfNeeded();
-		        }),
-		    true);
-
-		return true;
-	}
-
-private:
-	AudioDeviceManager& deviceManager;
-
-	JUCE_DECLARE_NON_COPYABLE(EngineCommands)
-};
-
-//==============================================================================
 class EngineApp final : public JUCEApplication
 {
 public:
@@ -212,32 +148,39 @@ public:
 				format->searchPathsForPlugins(
 				    PluginListComponent::getLastSearchPath(*settings, *format), false, false);
 
-		RuntimePermissions::request(
-		    RuntimePermissions::recordAudio,
-		    [this](bool granted)
-		    {
-			    auto savedState =
-			        getAppProperties().getUserSettings()->getXmlValue("audioDeviceState");
-			    deviceManager.initialise(granted ? 256 : 0, 256, savedState.get(), true);
-		    });
-
-		deviceManager.addChangeListener(&deviceWatcher);
-
 		knownPluginList.setCustomScanner(std::make_unique<CustomPluginScanner>());
 
 		graph.reset(new PluginGraph(formatManager, knownPluginList));
+
+		// without these the engine would start with no IO endpoints and no
+		// global I/O nodes: zero JACK ports, a zero-channel graph layout and
+		// connections from the global input rejected until the first New/Load
+		graph->ensureGlobalIONodes();
+		graph->seedDefaultIO();
+
 		graphPlayer = std::make_unique<AudioProcessorPlayer>(getAppProperties().getUserSettings()
 			    ->getBoolValue("doublePrecisionProcessing", false));
 		graphPlayer->setProcessor(&graph->graph);
 
-		deviceManager.addAudioCallback(graphPlayer.get());
-		deviceManager.addMidiInputDeviceCallback({}, &graphPlayer->getMidiMessageCollector());
-		updateMidiOutput();
+		jackAudio = std::make_unique<JackAudioEngine>(*graph, *graphPlayer);
+
+		if (!jackAudio->start())
+		{
+			// no JACK server: the engine has no audio path, so it doesn't start
+			JUCEApplicationBase::quit();
+			return;
+		}
 
 		server = std::make_unique<EngineServer>(*graph, *graphPlayer, knownPluginList, formatManager);
 
 		graph->onPluginCreateFailed = [this](const PluginDescription& description, const String& error)
 		{ server->sendPluginCreateFailed(description, error); };
+
+		graph->onIOChanged = [this]
+		{
+			if (jackAudio != nullptr)
+				jackAudio->updatePorts();
+		};
 
 		if (auto savedPluginList = getAppProperties().getUserSettings()->getXmlValue("pluginList"))
 			knownPluginList.recreateFromXml(*savedPluginList);
@@ -245,27 +188,15 @@ public:
 		InternalPluginFormat internalFormat;
 		for (const auto& t : internalFormat.getAllTypes())
 			knownPluginList.addType(t);
-
-		commandManager.registerAllCommandsForTarget(&engineCommands);
-		// the engine has no windows: registerAllCommandsForTarget only fills the
-		// command list, so without an explicit first target the manager would
-		// look for the active component and find nothing
-		commandManager.setFirstCommandTarget(&engineCommands);
 	}
 
 	void shutdown() override
 	{
-		deviceManager.removeAudioCallback(graphPlayer.get());
-		deviceManager.removeMidiInputDeviceCallback({}, &graphPlayer->getMidiMessageCollector());
-		deviceManager.removeChangeListener(&deviceWatcher);
+		if (jackAudio != nullptr)
+			jackAudio->stop();
 
+		jackAudio = nullptr;
 		graph = nullptr;
-
-		if (auto* settings = getAppProperties().getUserSettings())
-		{
-			settings->setValue("audioDeviceState", deviceManager.createStateXml().get());
-			settings->saveIfNeeded();
-		}
 
 		appProperties = nullptr;
 	}
@@ -279,35 +210,14 @@ public:
 	std::unique_ptr<ApplicationProperties> appProperties;
 
 private:
-	void updateMidiOutput()
-	{
-		if (auto* output = deviceManager.getDefaultMidiOutput())
-		{
-			output->startBackgroundThread();
-			graphPlayer->setMidiOutput(output);
-		}
-	}
-
-	AudioDeviceManager deviceManager;
 	AudioPluginFormatManager formatManager;
 	KnownPluginList knownPluginList;
 	std::unique_ptr<AudioProcessorPlayer> graphPlayer;
 
 	std::unique_ptr<PluginGraph> graph;
 	std::unique_ptr<EngineServer> server;
+	std::unique_ptr<JackAudioEngine> jackAudio;
 	std::unique_ptr<PluginScannerSubprocess> storedScannerSubprocess;
-
-	class DeviceWatcher final : public ChangeListener
-	{
-	public:
-		explicit DeviceWatcher(EngineApp& app) : owner(app) { }
-		void changeListenerCallback(ChangeBroadcaster*) override { owner.updateMidiOutput(); }
-
-	private:
-		EngineApp& owner;
-	} deviceWatcher{*this};
-
-	EngineCommands engineCommands{deviceManager};
 };
 
 //==============================================================================

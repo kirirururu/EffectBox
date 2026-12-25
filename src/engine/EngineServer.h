@@ -70,9 +70,6 @@ public:
 	grpc::Status SetIOEndpointName(grpc::ServerContext* context,
 	                               const proto::SetIOEndpointNameRequest* request,
 	                               proto::SetIOEndpointNameResponse* response) override;
-	grpc::Status SetIOEndpointChannels(grpc::ServerContext* context,
-	                                   const proto::SetIOEndpointChannelsRequest* request,
-	                                   proto::SetIOEndpointChannelsResponse* response) override;
 	grpc::Status OpenPluginWindow(grpc::ServerContext* context,
 	                              const proto::OpenPluginWindowRequest* request,
 	                              proto::OpenPluginWindowResponse* response) override;
@@ -100,9 +97,6 @@ public:
 	grpc::Status ClearGraph(grpc::ServerContext* context,
 	                        const proto::ClearGraphRequest* request,
 	                        proto::ClearGraphResponse* response) override;
-	grpc::Status ShowAudioSettings(grpc::ServerContext* context,
-	                               const proto::ShowAudioSettingsRequest* request,
-	                               proto::ShowAudioSettingsResponse* response) override;
 	grpc::Status SetDoublePrecision(grpc::ServerContext* context,
 	                                const proto::SetDoublePrecisionRequest* request,
 	                                proto::SetDoublePrecisionResponse* response) override;

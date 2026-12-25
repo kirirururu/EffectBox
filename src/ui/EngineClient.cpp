@@ -146,15 +146,6 @@ EngineSettings EngineClient::getSettings()
 }
 
 //==============================================================================
-void EngineClient::showAudioSettings()
-{
-	grpc::ClientContext context;
-
-	proto::ShowAudioSettingsRequest request;
-	proto::ShowAudioSettingsResponse response;
-	_stub->ShowAudioSettings(&context, request, &response);
-}
-
 void EngineClient::setDoublePrecision(bool enabled)
 {
 	grpc::ClientContext context;
@@ -261,13 +252,12 @@ void EngineClient::setNodePosition(std::uint32_t uid, double x, double y)
 	_stub->SetNodePosition(&context, request, &response);
 }
 
-void EngineClient::addIOEndpoint(const QString& name, int numChannels, bool isInput)
+void EngineClient::addIOEndpoint(const QString& name, bool isInput)
 {
 	grpc::ClientContext context;
 
 	proto::AddIOEndpointRequest request;
 	request.set_name(name.toStdString());
-	request.set_channels(numChannels);
 	request.set_is_input(isInput);
 
 	proto::AddIOEndpointResponse response;
@@ -297,19 +287,6 @@ void EngineClient::setIOEndpointName(const QString& id, const QString& name, boo
 
 	proto::SetIOEndpointNameResponse response;
 	_stub->SetIOEndpointName(&context, request, &response);
-}
-
-void EngineClient::setIOEndpointChannels(const QString& id, int numChannels, bool isInput)
-{
-	grpc::ClientContext context;
-
-	proto::SetIOEndpointChannelsRequest request;
-	request.set_endpoint_id(id.toStdString());
-	request.set_channels(numChannels);
-	request.set_is_input(isInput);
-
-	proto::SetIOEndpointChannelsResponse response;
-	_stub->SetIOEndpointChannels(&context, request, &response);
 }
 
 void EngineClient::openPluginWindow(std::uint32_t uid, int windowType)

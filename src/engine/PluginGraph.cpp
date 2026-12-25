@@ -39,11 +39,6 @@ bool shouldAutoScalePlugin(const PluginDescription&);
 ApplicationCommandManager& getCommandManager();
 ApplicationProperties& getAppProperties();
 
-namespace CommandIDs
-{
-extern const int showAudioSettings;
-} // namespace CommandIDs
-
 static std::unique_ptr<ScopedDPIAwarenessDisabler>
 makeDPIAwarenessDisablerForPlugin(const PluginDescription& desc)
 {
@@ -150,15 +145,15 @@ Point<double> PluginGraph::getNodePosition(NodeID nodeID) const
 }
 
 //==============================================================================
-Uuid PluginGraph::addIOEndpoint(const String& name, int numChannels, bool isInput)
+Uuid PluginGraph::addIOEndpoint(const String& name, bool isInput)
 {
 	GraphIOEndpoint e;
 	e.id = Uuid();
 	e.name = name;
-	e.numChannels = (numChannels == 2) ? 2 : 1;
 
 	ioVector(isInput).push_back(e);
 	changed();
+	notifyIOChanged();
 
 	return e.id;
 }
@@ -173,6 +168,7 @@ void PluginGraph::removeIOEndpoint(const Uuid& id, bool isInput)
 			v.erase(v.begin() + i);
 
 	changed();
+	notifyIOChanged();
 }
 
 void PluginGraph::setIOEndpointName(const Uuid& id, const String& name, bool isInput)
@@ -181,15 +177,7 @@ void PluginGraph::setIOEndpointName(const Uuid& id, const String& name, bool isI
 	{
 		e->name = name;
 		changed();
-	}
-}
-
-void PluginGraph::setIOEndpointChannels(const Uuid& id, int numChannels, bool isInput)
-{
-	if (auto* e = findIOEndpoint(id, isInput))
-	{
-		e->numChannels = (numChannels == 2) ? 2 : 1;
-		changed();
+		notifyIOChanged();
 	}
 }
 
@@ -213,6 +201,49 @@ int PluginGraph::indexOfIOEndpoint(const Uuid& id, bool isInput)
 	return -1;
 }
 
+bool PluginGraph::hasGlobalIONode(AudioProcessorGraph::AudioGraphIOProcessor::IODeviceType type) const
+{
+	for (auto* node : graph.getNodes())
+		if (const auto* io =
+		        dynamic_cast<AudioProcessorGraph::AudioGraphIOProcessor*>(node->getProcessor()))
+			if (io->getType() == type)
+				return true;
+
+	return false;
+}
+
+void PluginGraph::addGlobalIONode(AudioProcessorGraph::AudioGraphIOProcessor::IODeviceType type,
+                                  std::optional<NodeID> nodeID)
+{
+	// addNode() with an explicit id that is already taken returns nullptr;
+	// a duplicate global node of the same type would only confuse the
+	// snapshot's global_input/output_node fields
+	if (hasGlobalIONode(type))
+		return;
+
+	auto node = std::make_unique<AudioProcessorGraph::AudioGraphIOProcessor>(type);
+
+	if (nodeID.has_value())
+		graph.addNode(std::move(node), *nodeID);
+	else
+		graph.addNode(std::move(node));
+}
+
+void PluginGraph::ensureGlobalIONodes()
+{
+	// Synchronous, unlike addPlugin() which defers creation to a message:
+	// the nodes must exist before JackAudioEngine syncs the layout and
+	// before the UI can send a connection referencing them.
+	for (const auto type :
+	     {AudioProcessorGraph::AudioGraphIOProcessor::audioInputNode,
+	      AudioProcessorGraph::AudioGraphIOProcessor::midiInputNode,
+	      AudioProcessorGraph::AudioGraphIOProcessor::audioOutputNode,
+	      AudioProcessorGraph::AudioGraphIOProcessor::midiOutputNode})
+		addGlobalIONode(type);
+
+	changed();
+}
+
 void PluginGraph::seedDefaultIO()
 {
 	inputs.clear();
@@ -223,17 +254,16 @@ void PluginGraph::seedDefaultIO()
 		GraphIOEndpoint in, out;
 		in.id = Uuid();
 		in.name = "Input " + String(i);
-		in.numChannels = 1;
 
 		out.id = Uuid();
 		out.name = "Output " + String(i);
-		out.numChannels = 1;
 
 		inputs.push_back(in);
 		outputs.push_back(out);
 	}
 
 	changed();
+	notifyIOChanged();
 }
 
 //==============================================================================
@@ -260,10 +290,7 @@ PluginWindow* PluginGraph::getOrCreateWindowFor(AudioProcessorGraph::Node* node,
 			auto description = plugin->getPluginDescription();
 
 			if (!plugin->hasEditor() && description.pluginFormatName == "Internal")
-			{
-				// getCommandManager().invokeDirectly(CommandIDs::showAudioSettings, false);
 				return nullptr;
-			}
 
 			auto localDpiDisabler = makeDPIAwarenessDisablerForPlugin(description);
 			return activePluginWindows.add(new PluginWindow(node, type, activePluginWindows,
@@ -297,14 +324,11 @@ void PluginGraph::newDocument()
 
 	graph.removeChangeListener(this);
 
-	InternalPluginFormat internalFormat;
-
-	jassert(internalFormat.getAllTypes().size() > 3);
-
-	addPlugin(internalFormat.getAllTypes()[0], {0.1, 0.5});
-	addPlugin(internalFormat.getAllTypes()[1], {0.1, 0.25});
-	addPlugin(internalFormat.getAllTypes()[2], {0.9, 0.5});
-	addPlugin(internalFormat.getAllTypes()[3], {0.9, 0.25});
+	// The global I/O nodes are engine-side, not plugins: create them
+	// synchronously so seedDefaultIO()'s notifyIOChanged() already finds
+	// them when JackAudioEngine syncs the layout, and a connection made
+	// right after "New" refers to an existing node.
+	ensureGlobalIONodes();
 
 	seedDefaultIO();
 
@@ -583,7 +607,7 @@ static GraphIOEndpoint ioEndpointFromXml(const XmlElement& e)
 	GraphIOEndpoint endpoint;
 	endpoint.id = Uuid(e.getStringAttribute("id"));
 	endpoint.name = e.getStringAttribute("name");
-	endpoint.numChannels = (e.getIntAttribute("channels") == 2) ? 2 : 1;
+	// the obsolete "channels" attribute of older files is ignored
 
 	return endpoint;
 }
@@ -593,7 +617,14 @@ std::unique_ptr<XmlElement> PluginGraph::createXml() const
 	auto xml = std::make_unique<XmlElement>("FILTERGRAPH");
 
 	for (auto* node : graph.getNodes())
+	{
+		// Global I/O nodes are recreated on load from the <IO> uids below,
+		// not stored as regular FILTER nodes.
+		if (dynamic_cast<AudioProcessorGraph::AudioGraphIOProcessor*>(node->getProcessor()) != nullptr)
+			continue;
+
 		xml->addChildElement(createNodeXml(node));
+	}
 
 	for (auto& connection : graph.getConnections())
 	{
@@ -608,12 +639,33 @@ std::unique_ptr<XmlElement> PluginGraph::createXml() const
 	{
 		auto* io = xml->createNewChildElement("IO");
 
+		// the global I/O nodes are not stored as regular nodes; remember
+		// their uids so saved connections via them survive a load
+		for (auto* node : graph.getNodes())
+			if (const auto* g = dynamic_cast<AudioProcessorGraph::AudioGraphIOProcessor*>(node->getProcessor()))
+			{
+				switch (g->getType())
+				{
+					case AudioProcessorGraph::AudioGraphIOProcessor::audioInputNode:
+						io->setAttribute("audioInputNode", (int)node->nodeID.uid);
+						break;
+					case AudioProcessorGraph::AudioGraphIOProcessor::midiInputNode:
+						io->setAttribute("midiInputNode", (int)node->nodeID.uid);
+						break;
+					case AudioProcessorGraph::AudioGraphIOProcessor::audioOutputNode:
+						io->setAttribute("audioOutputNode", (int)node->nodeID.uid);
+						break;
+					case AudioProcessorGraph::AudioGraphIOProcessor::midiOutputNode:
+						io->setAttribute("midiOutputNode", (int)node->nodeID.uid);
+						break;
+				}
+			}
+
 		for (const auto& e : inputs)
 		{
 			auto* el = io->createNewChildElement("INPUT");
 			el->setAttribute("id", e.id.toString());
 			el->setAttribute("name", e.name);
-			el->setAttribute("channels", static_cast<int>(e.numChannels));
 		}
 
 		for (const auto& e : outputs)
@@ -621,7 +673,6 @@ std::unique_ptr<XmlElement> PluginGraph::createXml() const
 			auto* el = io->createNewChildElement("OUTPUT");
 			el->setAttribute("id", e.id.toString());
 			el->setAttribute("name", e.name);
-			el->setAttribute("channels", static_cast<int>(e.numChannels));
 		}
 	}
 
@@ -635,7 +686,9 @@ void PluginGraph::restoreFromXml(const XmlElement& xml)
 	inputs.clear();
 	outputs.clear();
 
-	if (auto* io = xml.getChildByName("IO"))
+	auto* io = xml.getChildByName("IO");
+
+	if (io != nullptr)
 	{
 		for (auto* e : io->getChildWithTagNameIterator("INPUT"))
 			inputs.push_back(ioEndpointFromXml(*e));
@@ -647,8 +700,64 @@ void PluginGraph::restoreFromXml(const XmlElement& xml)
 	if (inputs.empty() && outputs.empty())
 		seedDefaultIO();
 
+	// Global I/O nodes are not stored as regular nodes anymore; recreate
+	// them reusing the saved uids so saved connections via them survive a
+	// load. Older files stored them as FILTER nodes instead of <IO>
+	// attributes, so fall back to the uid found among those FILTERs.
+	// A FILTER whose PLUGIN is one of the IO names must be skipped below,
+	// otherwise it would create a second node of the same type.
+	const auto ioTypeForFilter =
+	    [](const XmlElement& filter) -> std::optional<AudioProcessorGraph::AudioGraphIOProcessor::IODeviceType>
+	    {
+		    for (auto* e : filter.getChildIterator())
+			    if (e->getTagName() == "PLUGIN")
+			    {
+				    if (e->getStringAttribute("name") == "Audio Input")
+					    return AudioProcessorGraph::AudioGraphIOProcessor::audioInputNode;
+				    if (e->getStringAttribute("name") == "MIDI Input")
+					    return AudioProcessorGraph::AudioGraphIOProcessor::midiInputNode;
+				    if (e->getStringAttribute("name") == "Audio Output")
+					    return AudioProcessorGraph::AudioGraphIOProcessor::audioOutputNode;
+				    if (e->getStringAttribute("name") == "MIDI Output")
+					    return AudioProcessorGraph::AudioGraphIOProcessor::midiOutputNode;
+			    }
+
+		    return std::nullopt;
+	    };
+
+	std::map<AudioProcessorGraph::AudioGraphIOProcessor::IODeviceType, int> legacyUids;
+	for (auto* e : xml.getChildWithTagNameIterator("FILTER"))
+		if (auto type = ioTypeForFilter(*e))
+			legacyUids[*type] = e->getIntAttribute("uid");
+
+	const auto addGlobalNode =
+	    [this, io, &legacyUids](AudioProcessorGraph::AudioGraphIOProcessor::IODeviceType type,
+	                            const String& attribute)
+	    {
+		    int uid = 0;
+		    if (io != nullptr)
+			    uid = io->getIntAttribute(attribute);
+		    if (uid <= 0)
+		    {
+			    const auto it = legacyUids.find(type);
+			    if (it != legacyUids.end() && it->second > 0)
+				    uid = it->second;
+		    }
+
+		    addGlobalIONode(type, uid > 0 ? std::optional<NodeID>{NodeID{(uint32)uid}}
+			                              : std::optional<NodeID>{});
+	    };
+
+	addGlobalNode(AudioProcessorGraph::AudioGraphIOProcessor::audioInputNode, "audioInputNode");
+	addGlobalNode(AudioProcessorGraph::AudioGraphIOProcessor::midiInputNode, "midiInputNode");
+	addGlobalNode(AudioProcessorGraph::AudioGraphIOProcessor::audioOutputNode, "audioOutputNode");
+	addGlobalNode(AudioProcessorGraph::AudioGraphIOProcessor::midiOutputNode, "midiOutputNode");
+
 	for (auto* e : xml.getChildWithTagNameIterator("FILTER"))
 	{
+		if (ioTypeForFilter(*e).has_value())
+			continue;
+
 		createNodeFromXml(*e);
 		changed();
 	}
@@ -661,6 +770,12 @@ void PluginGraph::restoreFromXml(const XmlElement& xml)
 	}
 
 	graph.removeIllegalConnections();
+
+	// The global nodes were created after the (possible) seed/notify above,
+	// so re-sync now that they exist: JackAudioEngine must apply the layout
+	// to them and rebuild the render sequence, otherwise connections to
+	// them are illegal (0 channels) and no audio passes.
+	notifyIOChanged();
 }
 
 File PluginGraph::getDefaultGraphDocumentOnMobile()

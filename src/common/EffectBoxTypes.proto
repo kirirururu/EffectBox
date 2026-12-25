@@ -49,6 +49,9 @@ message Node {
   optional PluginDescription plugin = 4;
   ProcessorInfo processor = 5;
   bool bypassed = 6;
+  // true for the built-in global I/O nodes (audio/MIDI in and out): the GUI
+  // renders them as the dedicated global in/out items, not as plug-in nodes
+  bool is_io_node = 7;
 }
 
 message Connection {
@@ -61,7 +64,6 @@ message Connection {
 message IOEndpoint {
   string id = 1;
   string name = 2;
-  uint32 num_channels = 3;
 }
 
 message GraphSnapshot {
@@ -71,4 +73,7 @@ message GraphSnapshot {
   repeated IOEndpoint outputs = 4;
   string file = 5;
   bool dirty = 6;
+  // the engine uids of the global audio input/output nodes
+  uint32 global_input_node = 7;
+  uint32 global_output_node = 8;
 }

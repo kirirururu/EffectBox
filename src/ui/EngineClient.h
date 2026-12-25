@@ -51,7 +51,6 @@ public:
 
 	//==========================================================================
 	// Engine options
-	void showAudioSettings();
 	void setDoublePrecision(bool enabled);
 	void setAutoScalePluginWindows(bool enabled);
 
@@ -72,10 +71,9 @@ public:
 
 	//==========================================================================
 	// IO endpoints
-	void addIOEndpoint(const QString& name, int numChannels, bool isInput);
+	void addIOEndpoint(const QString& name, bool isInput);
 	void removeIOEndpoint(const QString& id, bool isInput);
 	void setIOEndpointName(const QString& id, const QString& name, bool isInput);
-	void setIOEndpointChannels(const QString& id, int numChannels, bool isInput);
 
 	//==========================================================================
 	// Plugin windows
