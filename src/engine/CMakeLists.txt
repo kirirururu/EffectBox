@@ -1,8 +1,6 @@
-juce_add_gui_app(EffectBoxEngine
+juce_add_console_app(EffectBoxEngine
 	VERSION 0.1.0
 	BUNDLE_ID com.kiriru.effectbox.engine
-	ICON_BIG "${CMAKE_SOURCE_DIR}/resources/JUCEAppIcon.png"
-	ICON_COMPOSER_BUNDLE "${CMAKE_SOURCE_DIR}/resources/AppIcon.icon"
 	MICROPHONE_PERMISSION_ENABLED TRUE
 	PLUGINHOST_AU FALSE
 	NEEDS_WEB_BROWSER FALSE
