@@ -77,3 +77,34 @@ message GraphSnapshot {
   uint32 global_input_node = 7;
   uint32 global_output_node = 8;
 }
+
+// A single JACK port. full_name is "client:port" (the identity used for
+// connections); type is the JACK port type string ("32 bit float mono
+// audio" for audio, "midi" for MIDI).
+message JackPort {
+  string full_name = 1;
+  string client_name = 2;
+  string short_name = 3;
+  string type = 4;
+  bool is_input = 5;
+}
+
+// A JACK client with its input and output ports, in server order.
+message JackClient {
+  string name = 1;
+  repeated JackPort inputs = 2;
+  repeated JackPort outputs = 3;
+}
+
+// A connection between two JACK ports, by full port names.
+message JackConnection {
+  string source = 1;
+  string destination = 2;
+}
+
+// The current JACK server graph: all clients and all connections between
+// their ports. Carries no positions: node placement is local to the GUI.
+message JackGraphSnapshot {
+  repeated JackClient clients = 1;
+  repeated JackConnection connections = 2;
+}

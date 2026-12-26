@@ -9,9 +9,9 @@
  *
  * Updated by snapshot events and by local edits (node dragging) that are sent
  * to the engine; emits changed() after each snapshot so the editor can
- * resynchronise. Lives on the GUI thread.
+ * resynchronize. Lives on the GUI thread.
  */
-class GraphMirror final : public QObject
+class PluginGraphMirror final : public QObject
 {
 	Q_OBJECT
 public:

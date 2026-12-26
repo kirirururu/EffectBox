@@ -18,11 +18,11 @@ class NodeView;
  * The mirror stores node positions relative to a fixed-size canvas (0..1);
  * this widget maps them to and from scene coordinates.
  */
-class GraphEditor final : public QWidget
+class PluginGraphEditor final : public QWidget
 {
 	Q_OBJECT
 public:
-	explicit GraphEditor(EngineClient& client, QWidget* parent = nullptr);
+	explicit PluginGraphEditor(EngineClient& client, QWidget* parent = nullptr);
 
 	/** Creates a plugin at the given scene position. */
 	void createPlugin(const proto::PluginDescription& plugin, const QPointF& scenePosition);
@@ -91,7 +91,7 @@ private:
 	QList<std::uint32_t> _viewNodes;
 	QList<proto::Connection> _viewConnections;
 
-	// True while resynchronising from the mirror; suppresses RPCs for view
+	// True while resynchronizing from the mirror; suppresses RPCs for view
 	// changes made by the sync itself.
 	bool _syncing = false;
 

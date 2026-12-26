@@ -132,11 +132,13 @@ static AudioProcessorGraph::NodeID toNodeID(uint32_t uid)
 EngineServer::EngineServer(PluginGraph& g,
                            AudioProcessorPlayer& p,
                            KnownPluginList& kpl,
-                           AudioPluginFormatManager& fm)
+                           AudioPluginFormatManager& fm,
+                           JackAudioEngine& ja)
     : graph(g),
       player(p),
       pluginList(kpl),
-      formatManager(fm)
+      formatManager(fm),
+      jackAudio(ja)
 {
 	(void)player;
 	(void)formatManager;
@@ -208,6 +210,20 @@ void EngineServer::sendPluginCreateFailed(const PluginDescription& description, 
 	failed->set_format_name(description.pluginFormatName.toStdString());
 	failed->set_error(error.toStdString());
 	sendEvent(std::move(event));
+}
+
+void EngineServer::sendJackGraphChanged()
+{
+	// JACK notification callbacks run on a non-RT thread, but building the
+	// snapshot (jack_port_get_all_connections) is only allowed on the
+	// message thread, so defer it there.
+	onMessageThread(
+	    [this]
+	    {
+		    proto::EngineEvent event;
+		    *event.mutable_jack_graph_changed()->mutable_snapshot() = jackAudio.snapshot();
+		    sendEvent(std::move(event));
+	    });
 }
 
 //==============================================================================
@@ -663,6 +679,52 @@ grpc::Status EngineServer::ScanPlugins(grpc::ServerContext*,
 	        .get();
 
 	response->set_ok(started);
+	return grpc::Status::OK;
+}
+
+grpc::Status EngineServer::GetJackGraphSnapshot(grpc::ServerContext*,
+                                                const proto::GetJackGraphSnapshotRequest*,
+                                                proto::GetJackGraphSnapshotResponse* response)
+{
+	runOnMessageThread(
+	    [this, response]
+	    {
+		    *response->mutable_snapshot() = jackAudio.snapshot();
+	    })
+	    .get();
+
+	return grpc::Status::OK;
+}
+
+grpc::Status EngineServer::ConnectJackPorts(grpc::ServerContext*,
+                                            const proto::ConnectJackPortsRequest* request,
+                                            proto::ConnectJackPortsResponse* response)
+{
+	const auto source = request->source();
+	const auto destination = request->destination();
+
+	const auto connected = runOnMessageThread(
+	                           [this, source, destination]
+	                           { return jackAudio.connectPorts(source, destination); })
+	                           .get();
+
+	response->set_connected(connected);
+	return grpc::Status::OK;
+}
+
+grpc::Status EngineServer::DisconnectJackPorts(grpc::ServerContext*,
+                                               const proto::DisconnectJackPortsRequest* request,
+                                               proto::DisconnectJackPortsResponse* response)
+{
+	const auto source = request->source();
+	const auto destination = request->destination();
+
+	const auto disconnected = runOnMessageThread(
+	                             [this, source, destination]
+	                             { return jackAudio.disconnectPorts(source, destination); })
+	                             .get();
+
+	response->set_disconnected(disconnected);
 	return grpc::Status::OK;
 }
 

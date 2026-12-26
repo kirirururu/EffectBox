@@ -4,11 +4,14 @@ find_package(Qt6 COMPONENTS Core Gui Widgets REQUIRED)
 set(CMAKE_AUTOMOC ON)
 
 qt_add_executable(EffectBox
-	GraphMirror.cpp
+	PluginGraphMirror.cpp
+	JackGraphMirror.cpp
 	EngineClient.cpp
-	GraphEditor.cpp
+	PluginGraphEditor.cpp
+	JackGraphEditor.cpp
 	PluginListDialog.cpp
 	GraphIODialog.cpp
+	ModeSwitch.cpp
 	MainWindow.cpp
 	main.cpp
 )

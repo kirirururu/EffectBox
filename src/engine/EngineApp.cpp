@@ -175,7 +175,12 @@ public:
 			return;
 		}
 
-		server = std::make_unique<EngineServer>(*graph, *graphPlayer, knownPluginList, formatManager);
+		server = std::make_unique<EngineServer>(*graph, *graphPlayer, knownPluginList, formatManager,
+		                                       *jackAudio);
+
+		// Notification callbacks are already registered (before jack_activate);
+		// this only assigns the hook the server sends events from.
+		jackAudio->onGraphChanged = [this] { server->sendJackGraphChanged(); };
 
 		graph->onPluginCreateFailed = [this](const PluginDescription& description, const String& error)
 		{ server->sendPluginCreateFailed(description, error); };

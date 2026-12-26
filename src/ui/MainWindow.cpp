@@ -1,22 +1,51 @@
 #include "MainWindow.h"
 
-#include "GraphEditor.h"
 #include "GraphIODialog.h"
+#include "JackGraphEditor.h"
+#include "ModeSwitch.h"
+#include "PluginGraphEditor.h"
 #include "PluginListDialog.h"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QStackedWidget>
+#include <QVBoxLayout>
 
 //==============================================================================
 MainWindow::MainWindow(EngineClient& c, QString fileToOpen)
-    : client(c), editor(new GraphEditor(client, this))
+    : client(c),
+      stack(new QStackedWidget(this)),
+      pluginGraphEditor(new PluginGraphEditor(client, this)),
+      jackGraphEditor(new JackGraphEditor(client, this))
 {
-	setCentralWidget(editor);
+	// The plugin graph editor lives on "Processing"; the JACK routing editor - on "Routing".
+	stack->addWidget(pluginGraphEditor);
+	stack->addWidget(jackGraphEditor);
+
+	auto* central = new QWidget(this);
+	auto* layout = new QVBoxLayout(central);
+	layout->setContentsMargins(0, 0, 0, 0);
+
+	modeSwitch = new ModeSwitch(tr("Processing"), tr("Routing"), central);
+
+	auto* switchRow = new QHBoxLayout();
+	switchRow->setContentsMargins(0, 8, 0, 1);
+	switchRow->addStretch(1);
+	switchRow->addWidget(modeSwitch);
+	switchRow->addStretch(1);
+	layout->addLayout(switchRow);
+	layout->addWidget(stack);
+
+	setCentralWidget(central);
+
+	connect(modeSwitch, &ModeSwitch::indexChanged, this,
+	        [this](int index) { stack->setCurrentIndex(index); });
 	setAcceptDrops(true);
 	buildMenus();
 
@@ -50,11 +79,11 @@ MainWindow::MainWindow(EngineClient& c, QString fileToOpen)
 	        []
 	        {
 		        QMessageBox::warning(nullptr, QObject::tr("The audio engine has stopped"),
-		                             QObject::tr("The audio engine has stopped"));
+				                     QObject::tr("The audio engine has stopped"));
 	        });
 
-	connect(editor, &GraphEditor::graphFileDropped, this, &MainWindow::openGraphFile);
-	connect(&client.graphMirror(), &GraphMirror::changed, this, &MainWindow::updateTitle);
+	connect(pluginGraphEditor, &PluginGraphEditor::graphFileDropped, this, &MainWindow::openGraphFile);
+	connect(&client.pluginGraphMirror(), &PluginGraphMirror::changed, this, &MainWindow::updateTitle);
 
 	restoreGeometry(settings.value("mainWindowPos").toByteArray());
 	restoreState(settings.value("mainWindowState").toByteArray());
@@ -124,7 +153,7 @@ void MainWindow::buildMenus()
 		                       {
 		                       case 0:
 			                       QMessageBox::warning(this, tr("Failed to start the plug-in scan"),
-			                                            tr("Couldn't reach the audio engine."));
+								                        tr("Couldn't reach the audio engine."));
 			                       break;
 
 		                       case 2:
@@ -182,8 +211,8 @@ void MainWindow::buildMenus()
 		                       QMessageBox::about(
 		                           this, tr("About"),
 		                           tr("<h1>EffectBox</h1><p>A plug-in graph host.</p>"
-		                              "<p>The graph is processed by a separate audio engine "
-		                              "process; this window only edits it.</p>"));
+								      "<p>The graph is processed by a separate audio engine "
+								      "process; this window only edits it.</p>"));
 	                       });
 
 	auto* windowsMenu = menuBar()->addMenu(tr("&Windows"));
@@ -209,8 +238,13 @@ void MainWindow::updatePluginMenu()
 		if (!plugin.manufacturer().empty())
 			name += QStringLiteral(" (") + QString::fromStdString(plugin.manufacturer()) + ')';
 
-		pluginMenu->addAction(name, [this, plugin]
-		                      { editor->createPlugin(plugin, editor->randomVisibleScenePosition()); });
+		pluginMenu->addAction(name,
+		                      [this, plugin]
+		                      {
+			                      modeSwitch->setIndex(0);
+			                      pluginGraphEditor->createPlugin(
+			                          plugin, pluginGraphEditor->randomVisibleScenePosition());
+		                      });
 	}
 }
 
@@ -387,12 +421,12 @@ void MainWindow::updateTitle()
 
 QString MainWindow::currentGraphFile() const
 {
-	return QString::fromStdString(client.graphMirror().model().file());
+	return QString::fromStdString(client.pluginGraphMirror().model().file());
 }
 
 bool MainWindow::graphIsDirty() const
 {
-	return client.graphMirror().isDirty();
+	return client.pluginGraphMirror().isDirty();
 }
 
 //==============================================================================

@@ -9,7 +9,10 @@
 
 class QAction;
 class QMenu;
-class GraphEditor;
+class QStackedWidget;
+class PluginGraphEditor;
+class JackGraphEditor;
+class ModeSwitch;
 class PluginListDialog;
 
 /**
@@ -52,7 +55,11 @@ private:
 	bool graphIsDirty() const;
 
 	EngineClient& client;
-	GraphEditor* editor;
+	QStackedWidget* stack;
+	ModeSwitch* modeSwitch;
+
+	PluginGraphEditor* pluginGraphEditor;
+	JackGraphEditor* jackGraphEditor;
 
 	QMenu* pluginMenu = nullptr;
 	QMenu* recentFilesMenu = nullptr;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "JackAudioEngine.h"
 #include "PluginGraph.h"
 
 #include "EffectBoxRPC.grpc.pb.h"
@@ -27,7 +28,8 @@ public:
 	EngineServer(PluginGraph& graph,
 	             AudioProcessorPlayer& player,
 	             KnownPluginList& pluginList,
-	             AudioPluginFormatManager& formatManager);
+	             AudioPluginFormatManager& formatManager,
+	             JackAudioEngine& jackAudio);
 	~EngineServer() noexcept override;
 
 	//==============================================================================
@@ -35,6 +37,11 @@ public:
 
 	/** Sends an event about a failed plugin instantiation (message thread). */
 	void sendPluginCreateFailed(const PluginDescription& description, const String& error);
+
+	/** Sends a fresh JACK graph snapshot as a JackGraphChanged event.
+	    Called from JACK notification threads; the snapshot is built on
+	    the message thread. */
+	void sendJackGraphChanged();
 
 	//==============================================================================
 	grpc::Status GetPluginList(grpc::ServerContext* context,
@@ -109,6 +116,15 @@ public:
 	grpc::Status ScanPlugins(grpc::ServerContext* context,
 	                         const proto::ScanPluginsRequest* request,
 	                         proto::ScanPluginsResponse* response) override;
+	grpc::Status GetJackGraphSnapshot(grpc::ServerContext* context,
+	                                  const proto::GetJackGraphSnapshotRequest* request,
+	                                  proto::GetJackGraphSnapshotResponse* response) override;
+	grpc::Status ConnectJackPorts(grpc::ServerContext* context,
+	                              const proto::ConnectJackPortsRequest* request,
+	                              proto::ConnectJackPortsResponse* response) override;
+	grpc::Status DisconnectJackPorts(grpc::ServerContext* context,
+	                                 const proto::DisconnectJackPortsRequest* request,
+	                                 proto::DisconnectJackPortsResponse* response) override;
 	grpc::Status GetEvents(grpc::ServerContext* context,
 	                       const proto::GetEventsRequest* request,
 	                       grpc::ServerWriter<proto::EngineEvent>* writer) override;
@@ -212,6 +228,7 @@ private:
 	AudioProcessorPlayer& player;
 	KnownPluginList& pluginList;
 	AudioPluginFormatManager& formatManager;
+	JackAudioEngine& jackAudio;
 
 	std::unique_ptr<grpc::Server> server;
 	std::unique_ptr<PluginScanThread> scanThread;

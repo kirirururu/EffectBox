@@ -1,4 +1,4 @@
-#include "GraphEditor.h"
+#include "PluginGraphEditor.h"
 
 #include <QNodeFlow/GlobalNodeItem.h>
 #include <QNodeFlow/NodeItem.h>
@@ -29,7 +29,7 @@ constexpr std::uint32_t GLOBAL_OUTPUT_UID = 0xFFFFFFFFu;
 constexpr int MIDI_CHANNEL = 255;
 } // namespace
 
-GraphEditor::GraphEditor(EngineClient& c, QWidget* parent)
+PluginGraphEditor::PluginGraphEditor(EngineClient& c, QWidget* parent)
     : QWidget(parent), _client(c), _view(NodeView::create<std::uint32_t>(this))
 {
 	auto* layout = new QVBoxLayout(this);
@@ -43,27 +43,27 @@ GraphEditor::GraphEditor(EngineClient& c, QWidget* parent)
 	_view->viewport()->installEventFilter(this);
 
 	// clang-format off
-	connect(_view, &NodeView::nodeAdded, this, &GraphEditor::onNodeAdded);
-	connect(_view, &NodeView::nodeRemoved, this, &GraphEditor::onNodeRemoved);
+	connect(_view, &NodeView::nodeAdded, this, &PluginGraphEditor::onNodeAdded);
+	connect(_view, &NodeView::nodeRemoved, this, &PluginGraphEditor::onNodeRemoved);
 
-	connect(_view, &NodeView::connectionAdded, this, &GraphEditor::onConnectionAdded);
-	connect(_view, &NodeView::connectionRemoved, this, &GraphEditor::onConnectionRemoved);
+	connect(_view, &NodeView::connectionAdded, this, &PluginGraphEditor::onConnectionAdded);
+	connect(_view, &NodeView::connectionRemoved, this, &PluginGraphEditor::onConnectionRemoved);
 
-	connect(_view, &NodeView::nodeDoubleClicked, this, &GraphEditor::onNodeDoubleClicked);
-	connect(_view, &NodeView::nodeContextMenuRequested, this, &GraphEditor::onNodeContextMenuRequested);
+	connect(_view, &NodeView::nodeDoubleClicked, this, &PluginGraphEditor::onNodeDoubleClicked);
+	connect(_view, &NodeView::nodeContextMenuRequested, this, &PluginGraphEditor::onNodeContextMenuRequested);
 
-	connect(&_client.graphMirror(), &GraphMirror::changed, this, &GraphEditor::syncWithMirror);
+	connect(&_client.pluginGraphMirror(), &PluginGraphMirror::changed, this, &PluginGraphEditor::syncWithMirror);
 	// clang-format on
 
 	syncWithMirror();
 }
 
-void GraphEditor::createPlugin(const proto::PluginDescription& plugin, const QPointF& scenePosition)
+void PluginGraphEditor::createPlugin(const proto::PluginDescription& plugin, const QPointF& scenePosition)
 {
 	_client.addPlugin(plugin, scenePosition.x() / CANVAS_WIDTH, scenePosition.y() / CANVAS_HEIGHT);
 }
 
-QPointF GraphEditor::randomVisibleScenePosition() const
+QPointF PluginGraphEditor::randomVisibleScenePosition() const
 {
 	const auto center = _view->mapToScene(_view->viewport()->rect().center());
 	const auto dx = static_cast<double>(QRandomGenerator::global()->bounded(600)) - 300.0;
@@ -71,7 +71,7 @@ QPointF GraphEditor::randomVisibleScenePosition() const
 	return center + QPointF(dx, dy);
 }
 
-bool GraphEditor::eventFilter(QObject* watched, QEvent* event)
+bool PluginGraphEditor::eventFilter(QObject* watched, QEvent* event)
 {
 	if (event->type() == QEvent::MouseButtonRelease)
 		finishNodeDrag();
@@ -79,7 +79,7 @@ bool GraphEditor::eventFilter(QObject* watched, QEvent* event)
 	return QWidget::eventFilter(watched, event);
 }
 
-void GraphEditor::dragEnterEvent(QDragEnterEvent* event)
+void PluginGraphEditor::dragEnterEvent(QDragEnterEvent* event)
 {
 	if (event->mimeData()->hasUrls() && event->mimeData()->urls().size() == 1)
 	{
@@ -90,7 +90,7 @@ void GraphEditor::dragEnterEvent(QDragEnterEvent* event)
 	}
 }
 
-void GraphEditor::dropEvent(QDropEvent* event)
+void PluginGraphEditor::dropEvent(QDropEvent* event)
 {
 	if (event->mimeData()->hasUrls() && !event->mimeData()->urls().isEmpty())
 	{
@@ -103,12 +103,12 @@ void GraphEditor::dropEvent(QDropEvent* event)
 	}
 }
 
-void GraphEditor::onNodeAdded(const QVariant& id)
+void PluginGraphEditor::onNodeAdded(const QVariant& id)
 {
 	_viewNodes.append(id.toUInt());
 }
 
-void GraphEditor::onNodeRemoved(const QVariant& id)
+void PluginGraphEditor::onNodeRemoved(const QVariant& id)
 {
 	const auto uid = id.toUInt();
 	_viewNodes.removeOne(uid);
@@ -116,7 +116,7 @@ void GraphEditor::onNodeRemoved(const QVariant& id)
 		_client.removeNode(uid);
 }
 
-void GraphEditor::onConnectionAdded(const QVariant& sourceId,
+void PluginGraphEditor::onConnectionAdded(const QVariant& sourceId,
                                     int sourcePort,
                                     const QVariant& destinationId,
                                     int destinationPort)
@@ -147,7 +147,7 @@ void GraphEditor::onConnectionAdded(const QVariant& sourceId,
 	_client.addConnection(toEngineConnection(connection));
 }
 
-void GraphEditor::onConnectionRemoved(const QVariant& sourceId,
+void PluginGraphEditor::onConnectionRemoved(const QVariant& sourceId,
                                       int sourcePort,
                                       const QVariant& destinationId,
                                       int destinationPort)
@@ -171,12 +171,12 @@ void GraphEditor::onConnectionRemoved(const QVariant& sourceId,
 		_client.removeConnection(toEngineConnection(connection));
 }
 
-void GraphEditor::onNodeDoubleClicked(const QVariant& id)
+void PluginGraphEditor::onNodeDoubleClicked(const QVariant& id)
 {
 	_client.openPluginWindow(id.toUInt(), proto::PLUGIN_WINDOW_TYPE_NORMAL);
 }
 
-void GraphEditor::onNodeContextMenuRequested(const QVariant& id, const QPoint& globalPosition)
+void PluginGraphEditor::onNodeContextMenuRequested(const QVariant& id, const QPoint& globalPosition)
 {
 	auto uid = id.toUInt();
 	QMenu menu(this);
@@ -243,7 +243,7 @@ void GraphEditor::onNodeContextMenuRequested(const QVariant& id, const QPoint& g
 	menu.exec(globalPosition);
 }
 
-void GraphEditor::syncWithMirror()
+void PluginGraphEditor::syncWithMirror()
 {
 	_syncing = true;
 	syncNodes();
@@ -252,14 +252,14 @@ void GraphEditor::syncWithMirror()
 	_syncing = false;
 }
 
-void GraphEditor::syncNodes()
+void PluginGraphEditor::syncNodes()
 {
 	// Drop nodes that are gone from the mirror.
 	for (int i = _viewNodes.size() - 1; i >= 0; --i)
-		if (_client.graphMirror().findNode(_viewNodes[i]) == nullptr)
+		if (_client.pluginGraphMirror().findNode(_viewNodes[i]) == nullptr)
 			_view->removeNode(_viewNodes[i]);
 
-	for (const auto& node : _client.graphMirror().model().nodes())
+	for (const auto& node : _client.pluginGraphMirror().model().nodes())
 	{
 		// the global I/O nodes are rendered as the dedicated global in/out items
 		if (node.is_io_node())
@@ -320,9 +320,9 @@ void GraphEditor::syncNodes()
 	}
 }
 
-void GraphEditor::syncGlobalEndpoints()
+void PluginGraphEditor::syncGlobalEndpoints()
 {
-	const auto& model = _client.graphMirror().model();
+	const auto& model = _client.pluginGraphMirror().model();
 
 	// System inputs: the global input node's output ports.
 	const auto inputPortsDiffer = [&]
@@ -373,9 +373,9 @@ void GraphEditor::syncGlobalEndpoints()
 	}
 }
 
-void GraphEditor::syncConnections()
+void PluginGraphEditor::syncConnections()
 {
-	const auto& model = _client.graphMirror().model();
+	const auto& model = _client.pluginGraphMirror().model();
 
 	// Drop view connections that are gone from the mirror.
 	//
@@ -388,7 +388,7 @@ void GraphEditor::syncConnections()
 		// copy: the handler below erases the list element out from under us
 		const auto connection = _viewConnections[i];
 
-		if (!_client.graphMirror().isConnected(toEngineConnection(connection)))
+		if (!_client.pluginGraphMirror().isConnected(toEngineConnection(connection)))
 			_view->removeConnection(
 			    connection.source_node(),
 			    portIndexForChannel(connection.source_node(), false, connection.source_channel()),
@@ -417,7 +417,7 @@ void GraphEditor::syncConnections()
 	}
 }
 
-void GraphEditor::nodePositionChanged(std::uint32_t uid)
+void PluginGraphEditor::nodePositionChanged(std::uint32_t uid)
 {
 	if (_syncing)
 		return;
@@ -429,11 +429,11 @@ void GraphEditor::nodePositionChanged(std::uint32_t uid)
 		return;
 
 	const auto center = node->pos() + QPointF(node->width() / 2, node->height() / 2);
-	_client.graphMirror().setNodePositionLocal(uid, center.x() / CANVAS_WIDTH,
+	_client.pluginGraphMirror().setNodePositionLocal(uid, center.x() / CANVAS_WIDTH,
 	                                           center.y() / CANVAS_HEIGHT);
 }
 
-void GraphEditor::finishNodeDrag()
+void PluginGraphEditor::finishNodeDrag()
 {
 	if (_draggingUid == 0)
 		return;
@@ -449,7 +449,7 @@ void GraphEditor::finishNodeDrag()
 	_client.setNodePosition(uid, center.x() / CANVAS_WIDTH, center.y() / CANVAS_HEIGHT);
 }
 
-QString GraphEditor::nodeTitle(const proto::Node& node) const
+QString PluginGraphEditor::nodeTitle(const proto::Node& node) const
 {
 	if (!node.has_plugin())
 		return QStringLiteral("node");
@@ -462,7 +462,7 @@ QString GraphEditor::nodeTitle(const proto::Node& node) const
 	return title;
 }
 
-QString GraphEditor::portLabel(const proto::ProcessorInfo& info, bool isInput, int portIndex) const
+QString PluginGraphEditor::portLabel(const proto::ProcessorInfo& info, bool isInput, int portIndex) const
 {
 	const auto& buses = isInput ? info.input_buses() : info.output_buses();
 
@@ -490,11 +490,11 @@ QString GraphEditor::portLabel(const proto::ProcessorInfo& info, bool isInput, i
 	return QString::number(portIndex + 1);
 }
 
-bool GraphEditor::validateConnection(const proto::Connection& viewConnection) const
+bool PluginGraphEditor::validateConnection(const proto::Connection& viewConnection) const
 {
-	const auto& model = _client.graphMirror().model();
+	const auto& model = _client.pluginGraphMirror().model();
 
-	if (_client.graphMirror().isConnected(toEngineConnection(viewConnection)))
+	if (_client.pluginGraphMirror().isConnected(toEngineConnection(viewConnection)))
 		return false;
 
 	bool sourceValid = false;
@@ -507,7 +507,7 @@ bool GraphEditor::validateConnection(const proto::Connection& viewConnection) co
 	{
 		sourceValid = sourceChannel >= 0 && sourceChannel < (int)model.inputs().size();
 	}
-	else if (const auto* source = _client.graphMirror().findNode(viewConnection.source_node()))
+	else if (const auto* source = _client.pluginGraphMirror().findNode(viewConnection.source_node()))
 	{
 		const auto& info = source->processor();
 		sourceValid = sourceChannel == MIDI_CHANNEL
@@ -521,7 +521,7 @@ bool GraphEditor::validateConnection(const proto::Connection& viewConnection) co
 		    destinationChannel >= 0 && destinationChannel < (int)model.outputs().size();
 	}
 	else if (const auto* destination =
-	             _client.graphMirror().findNode(viewConnection.destination_node()))
+	             _client.pluginGraphMirror().findNode(viewConnection.destination_node()))
 	{
 		const auto& info = destination->processor();
 		destinationValid = destinationChannel == MIDI_CHANNEL
@@ -532,12 +532,12 @@ bool GraphEditor::validateConnection(const proto::Connection& viewConnection) co
 	return sourceValid && destinationValid;
 }
 
-int GraphEditor::channelForPort(std::uint32_t viewUid, bool isInput, int portIndex) const
+int PluginGraphEditor::channelForPort(std::uint32_t viewUid, bool isInput, int portIndex) const
 {
 	if (viewUid == GLOBAL_INPUT_UID || viewUid == GLOBAL_OUTPUT_UID)
 		return portIndex;
 
-	if (const auto* node = _client.graphMirror().findNode(viewUid))
+	if (const auto* node = _client.pluginGraphMirror().findNode(viewUid))
 	{
 		const auto& info = node->processor();
 		if (isInput)
@@ -554,20 +554,20 @@ int GraphEditor::channelForPort(std::uint32_t viewUid, bool isInput, int portInd
 	return portIndex;
 }
 
-int GraphEditor::portIndexForChannel(std::uint32_t viewUid, bool isInput, int channel) const
+int PluginGraphEditor::portIndexForChannel(std::uint32_t viewUid, bool isInput, int channel) const
 {
 	if (channel != MIDI_CHANNEL)
 		return channel;
 
-	if (const auto* node = _client.graphMirror().findNode(viewUid))
+	if (const auto* node = _client.pluginGraphMirror().findNode(viewUid))
 		return isInput ? node->processor().num_ins() : node->processor().num_outs();
 
 	return channel;
 }
 
-std::uint32_t GraphEditor::toViewNodeUid(std::uint32_t engineUid) const
+std::uint32_t PluginGraphEditor::toViewNodeUid(std::uint32_t engineUid) const
 {
-	const auto& model = _client.graphMirror().model();
+	const auto& model = _client.pluginGraphMirror().model();
 
 	if (engineUid == model.global_input_node())
 		return GLOBAL_INPUT_UID;
@@ -577,9 +577,9 @@ std::uint32_t GraphEditor::toViewNodeUid(std::uint32_t engineUid) const
 	return engineUid;
 }
 
-std::uint32_t GraphEditor::toEngineNodeUid(std::uint32_t viewUid) const
+std::uint32_t PluginGraphEditor::toEngineNodeUid(std::uint32_t viewUid) const
 {
-	const auto& model = _client.graphMirror().model();
+	const auto& model = _client.pluginGraphMirror().model();
 
 	if (viewUid == GLOBAL_INPUT_UID)
 		return model.global_input_node();
@@ -589,7 +589,7 @@ std::uint32_t GraphEditor::toEngineNodeUid(std::uint32_t viewUid) const
 	return viewUid;
 }
 
-proto::Connection GraphEditor::toEngineConnection(const proto::Connection& viewConnection) const
+proto::Connection PluginGraphEditor::toEngineConnection(const proto::Connection& viewConnection) const
 {
 	proto::Connection connection = viewConnection;
 	connection.set_source_node(toEngineNodeUid(viewConnection.source_node()));
@@ -597,14 +597,14 @@ proto::Connection GraphEditor::toEngineConnection(const proto::Connection& viewC
 	return connection;
 }
 
-bool GraphEditor::connectionEquals(const proto::Connection& a, const proto::Connection& b)
+bool PluginGraphEditor::connectionEquals(const proto::Connection& a, const proto::Connection& b)
 {
 	return a.source_node() == b.source_node() && a.source_channel() == b.source_channel() &&
 	       a.destination_node() == b.destination_node() &&
 	       a.destination_channel() == b.destination_channel();
 }
 
-bool GraphEditor::findConnection(const QList<proto::Connection>& list,
+bool PluginGraphEditor::findConnection(const QList<proto::Connection>& list,
                                  const proto::Connection& connection)
 {
 	return std::any_of(list.begin(), list.end(),

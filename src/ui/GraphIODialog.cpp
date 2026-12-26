@@ -43,7 +43,7 @@ GraphIODialog::GraphIODialog(EngineClient& c) : client(c)
 	root->addLayout(grid, 1);
 	root->addLayout(bottomRow);
 
-	connect(&client.graphMirror(), &GraphMirror::changed, this, &GraphIODialog::refreshLists);
+	connect(&client.pluginGraphMirror(), &PluginGraphMirror::changed, this, &GraphIODialog::refreshLists);
 
 	connect(inputList, &QListWidget::currentRowChanged, this,
 	        [this](int row) { rowSelected(true, row); });

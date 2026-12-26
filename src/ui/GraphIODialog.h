@@ -27,8 +27,8 @@ private:
 
 	const ::google::protobuf::RepeatedPtrField<proto::IOEndpoint>& endpoints(bool isInput) const
 	{
-		return isInput ? client.graphMirror().model().inputs()
-		               : client.graphMirror().model().outputs();
+		return isInput ? client.pluginGraphMirror().model().inputs()
+		               : client.pluginGraphMirror().model().outputs();
 	}
 
 	EngineClient& client;

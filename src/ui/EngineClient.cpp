@@ -349,9 +349,38 @@ void EngineClient::loadPluginState(std::uint32_t uid, const QString& base64)
 	_stub->LoadPluginState(&context, request, &response);
 }
 
-GraphMirror& EngineClient::graphMirror()
+PluginGraphMirror& EngineClient::pluginGraphMirror()
 {
-	return _mirror;
+	return _pluginMirror;
+}
+
+JackGraphMirror& EngineClient::jackGraphMirror()
+{
+	return _jackMirror;
+}
+
+void EngineClient::connectJackPorts(const QString& source, const QString& destination)
+{
+	grpc::ClientContext context;
+
+	proto::ConnectJackPortsRequest request;
+	request.set_source(source.toStdString());
+	request.set_destination(destination.toStdString());
+
+	proto::ConnectJackPortsResponse response;
+	_stub->ConnectJackPorts(&context, request, &response);
+}
+
+void EngineClient::disconnectJackPorts(const QString& source, const QString& destination)
+{
+	grpc::ClientContext context;
+
+	proto::DisconnectJackPortsRequest request;
+	request.set_source(source.toStdString());
+	request.set_destination(destination.toStdString());
+
+	proto::DisconnectJackPortsResponse response;
+	_stub->DisconnectJackPorts(&context, request, &response);
 }
 
 std::vector<proto::PluginDescription>& EngineClient::plugins()
@@ -423,7 +452,20 @@ bool EngineClient::pumpEvents()
 			auto snapshot = std::move(*snapshotResponse.mutable_snapshot());
 
 			toGuiThread([this, snapshot = std::move(snapshot)]
-			            { _mirror.applySnapshot(std::move(snapshot)); });
+			            { _pluginMirror.applySnapshot(std::move(snapshot)); });
+		}
+
+		// A fresh context for the JACK snapshot, same as for the graph one.
+		grpc::ClientContext jackContext;
+		proto::GetJackGraphSnapshotRequest jackRequest;
+		proto::GetJackGraphSnapshotResponse jackResponse;
+
+		if (_stub->GetJackGraphSnapshot(&jackContext, jackRequest, &jackResponse).ok())
+		{
+			auto snapshot = std::move(*jackResponse.mutable_snapshot());
+
+			toGuiThread([this, snapshot = std::move(snapshot)]
+			            { _jackMirror.applySnapshot(std::move(snapshot)); });
 		}
 	}
 
@@ -452,7 +494,7 @@ void EngineClient::handleEvent(proto::EngineEvent event)
 	switch (event.event_case())
 	{
 	case proto::EngineEvent::kPluginGraphChanged:
-		_mirror.applySnapshot(event.plugin_graph_changed().snapshot());
+		_pluginMirror.applySnapshot(event.plugin_graph_changed().snapshot());
 		break;
 
 	case proto::EngineEvent::kPluginListChanged:
@@ -469,6 +511,10 @@ void EngineClient::handleEvent(proto::EngineEvent event)
 		                        QString::fromStdString(failed.error()));
 		break;
 	}
+
+	case proto::EngineEvent::kJackGraphChanged:
+		_jackMirror.applySnapshot(event.jack_graph_changed().snapshot());
+		break;
 
 	default:
 		break;

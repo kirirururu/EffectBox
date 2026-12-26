@@ -1,12 +1,12 @@
-#include "GraphMirror.h"
+#include "PluginGraphMirror.h"
 
-void GraphMirror::applySnapshot(proto::GraphSnapshot snapshot)
+void PluginGraphMirror::applySnapshot(proto::GraphSnapshot snapshot)
 {
 	_data = std::move(snapshot);
 	emit changed();
 }
 
-void GraphMirror::setNodePositionLocal(std::uint32_t uid, double x, double y)
+void PluginGraphMirror::setNodePositionLocal(std::uint32_t uid, double x, double y)
 {
 	for (auto& node : *_data.mutable_nodes())
 		if (node.uid() == uid)
@@ -17,17 +17,17 @@ void GraphMirror::setNodePositionLocal(std::uint32_t uid, double x, double y)
 		}
 }
 
-const proto::GraphSnapshot& GraphMirror::model() const
+const proto::GraphSnapshot& PluginGraphMirror::model() const
 {
 	return _data;
 }
 
-bool GraphMirror::isDirty() const
+bool PluginGraphMirror::isDirty() const
 {
 	return _data.dirty();
 }
 
-const proto::Node* GraphMirror::findNode(std::uint32_t uid) const
+const proto::Node* PluginGraphMirror::findNode(std::uint32_t uid) const
 {
 	for (const auto& node : _data.nodes())
 		if (node.uid() == uid)
@@ -36,7 +36,7 @@ const proto::Node* GraphMirror::findNode(std::uint32_t uid) const
 	return nullptr;
 }
 
-bool GraphMirror::isConnected(const proto::Connection& connection) const
+bool PluginGraphMirror::isConnected(const proto::Connection& connection) const
 {
 	for (const auto& c : _data.connections())
 	{

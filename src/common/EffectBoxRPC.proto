@@ -153,6 +153,27 @@ message ScanPluginsResponse {
   bool ok = 1;
 }
 
+message GetJackGraphSnapshotRequest {}
+message GetJackGraphSnapshotResponse {
+  JackGraphSnapshot snapshot = 1;
+}
+
+message ConnectJackPortsRequest {
+  string source = 1;
+  string destination = 2;
+}
+message ConnectJackPortsResponse {
+  bool connected = 1;
+}
+
+message DisconnectJackPortsRequest {
+  string source = 1;
+  string destination = 2;
+}
+message DisconnectJackPortsResponse {
+  bool disconnected = 1;
+}
+
 message GetEventsRequest {}
 message EngineEvent {
   message PluginGraphChanged {
@@ -166,10 +187,14 @@ message EngineEvent {
     string format_name = 2;
     string error = 3;
   }
+  message JackGraphChanged {
+    JackGraphSnapshot snapshot = 1;
+  }
   oneof event {
     PluginGraphChanged plugin_graph_changed = 1;
     PluginListChanged plugin_list_changed = 2;
     PluginCreateFailed plugin_create_failed = 3;
+    JackGraphChanged jack_graph_changed = 4;
   }
 }
 
@@ -198,5 +223,8 @@ service Engine {
   rpc SetAutoScalePluginWindows (SetAutoScalePluginWindowsRequest) returns (SetAutoScalePluginWindowsResponse);
   rpc GetSettings (GetSettingsRequest) returns (GetSettingsResponse);
   rpc ScanPlugins (ScanPluginsRequest) returns (ScanPluginsResponse);
+  rpc GetJackGraphSnapshot (GetJackGraphSnapshotRequest) returns (GetJackGraphSnapshotResponse);
+  rpc ConnectJackPorts (ConnectJackPortsRequest) returns (ConnectJackPortsResponse);
+  rpc DisconnectJackPorts (DisconnectJackPortsRequest) returns (DisconnectJackPortsResponse);
   rpc GetEvents (GetEventsRequest) returns (stream EngineEvent);
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -55,6 +56,8 @@ bool JackAudioEngine::start()
 	if (jack_set_buffer_size_callback(client, &JackAudioEngine::bufferSizeCallbackThunk, this) != 0)
 		std::cerr << "JACK: failed to register a buffer size callback" << std::endl;
 
+	registerNotificationCallbacks();
+
 	updatePorts();
 	updateGraphLayout();
 
@@ -81,9 +84,15 @@ void JackAudioEngine::stop()
 	if (client == nullptr)
 		return;
 
-	// stops the process callback before touching the ports
+	// stops the process callback before touching the ports; notification
+	// callbacks may only be cleared while the client is deactivated
 	jack_deactivate(client);
 	jack_set_buffer_size_callback(client, nullptr, nullptr);
+	jack_set_port_registration_callback(client, nullptr, nullptr);
+	jack_set_client_registration_callback(client, nullptr, nullptr);
+	jack_set_port_connect_callback(client, nullptr, nullptr);
+	jack_set_port_rename_callback(client, nullptr, nullptr);
+	jack_set_graph_order_callback(client, nullptr, nullptr);
 	player.audioDeviceStopped();
 
 	{
@@ -143,6 +152,160 @@ void JackAudioEngine::updatePorts()
 	preparePlayer();
 
 	std::cerr << "JACK: ports in/out=" << portCount(true) << "/" << portCount(false) << std::endl;
+}
+
+//==============================================================================
+proto::JackGraphSnapshot JackAudioEngine::snapshot()
+{
+	proto::JackGraphSnapshot result;
+
+	if (client == nullptr)
+		return result;
+
+	const char** names = jack_get_ports(client, nullptr, nullptr, 0);
+	if (names == nullptr)
+		return result;
+
+	auto findClient = [&](const std::string& clientName) -> proto::JackClient*
+	{
+		for (auto& c : *result.mutable_clients())
+			if (c.name() == clientName)
+				return &c;
+
+		auto* c = result.add_clients();
+		c->set_name(clientName);
+		return c;
+	};
+
+	for (size_t i = 0; names[i] != nullptr; ++i)
+	{
+		auto* port = jack_port_by_name(client, names[i]);
+		if (port == nullptr)
+			continue;
+
+		const auto flags = jack_port_flags(port);
+		const bool isInput = (flags & JackPortIsInput) != 0;
+		const bool isOutput = (flags & JackPortIsOutput) != 0;
+		if (!isInput && !isOutput)
+			continue;
+
+		// Only audio and MIDI ports are shown in the routing editor.
+		const std::string type = jack_port_type(port);
+		if (type != JACK_DEFAULT_AUDIO_TYPE && type != "midi" && type != "midi/raw")
+			continue;
+
+		const std::string fullName = jack_port_name(port);
+		const auto colon = fullName.find(':');
+		if (colon == std::string::npos)
+			continue;
+
+		auto* c = findClient(fullName.substr(0, colon));
+
+		auto* p = isInput ? c->add_inputs() : c->add_outputs();
+		p->set_full_name(fullName);
+		p->set_client_name(fullName.substr(0, colon));
+		p->set_short_name(jack_port_short_name(port));
+		p->set_type(type);
+		p->set_is_input(isInput);
+
+		if (isOutput)
+		{
+			// Connections are enumerated from output ports only; each
+			// destination is an input port by construction.
+			const char** connections = jack_port_get_all_connections(client, port);
+			if (connections != nullptr)
+			{
+				for (size_t j = 0; connections[j] != nullptr; ++j)
+				{
+					auto* connection = result.add_connections();
+					connection->set_source(fullName);
+					connection->set_destination(connections[j]);
+				}
+				jack_free(connections);
+			}
+		}
+	}
+
+	jack_free(names);
+	return result;
+}
+
+bool JackAudioEngine::connectPorts(const std::string& source, const std::string& destination)
+{
+	if (client == nullptr)
+		return false;
+
+	// EEXIST means the connection is already made: the desired state holds.
+	const auto result = jack_connect(client, source.c_str(), destination.c_str());
+	return result == 0 || result == EEXIST;
+}
+
+bool JackAudioEngine::disconnectPorts(const std::string& source, const std::string& destination)
+{
+	if (client == nullptr)
+		return false;
+
+	return jack_disconnect(client, source.c_str(), destination.c_str()) == 0;
+}
+
+//==============================================================================
+void JackAudioEngine::registerNotificationCallbacks()
+{
+	const auto check = [](int result, const char* what)
+	{
+		if (result != 0)
+			std::cerr << "JACK: failed to register " << what << " callback" << std::endl;
+	};
+
+	check(jack_set_port_registration_callback(client, &JackAudioEngine::portRegistrationCallbackThunk,
+	                                         this),
+	      "port registration");
+	check(jack_set_client_registration_callback(client, &JackAudioEngine::clientRegistrationCallbackThunk,
+	                                           this),
+	      "client registration");
+	check(jack_set_port_connect_callback(client, &JackAudioEngine::portConnectCallbackThunk, this),
+	      "port connect");
+	check(jack_set_port_rename_callback(client, &JackAudioEngine::portRenameCallbackThunk, this),
+	      "port rename");
+	check(jack_set_graph_order_callback(client, &JackAudioEngine::graphOrderCallbackThunk, this),
+	      "graph order");
+}
+
+void JackAudioEngine::notifyGraphChanged()
+{
+	if (onGraphChanged != nullptr)
+		onGraphChanged();
+}
+
+void JackAudioEngine::portRegistrationCallbackThunk(jack_port_id_t, int, void* arg)
+{
+	if (arg != nullptr)
+		static_cast<JackAudioEngine*>(arg)->notifyGraphChanged();
+}
+
+void JackAudioEngine::clientRegistrationCallbackThunk(const char*, int, void* arg)
+{
+	if (arg != nullptr)
+		static_cast<JackAudioEngine*>(arg)->notifyGraphChanged();
+}
+
+void JackAudioEngine::portConnectCallbackThunk(jack_port_id_t, jack_port_id_t, int, void* arg)
+{
+	if (arg != nullptr)
+		static_cast<JackAudioEngine*>(arg)->notifyGraphChanged();
+}
+
+void JackAudioEngine::portRenameCallbackThunk(jack_port_id_t, const char*, const char*, void* arg)
+{
+	if (arg != nullptr)
+		static_cast<JackAudioEngine*>(arg)->notifyGraphChanged();
+}
+
+int JackAudioEngine::graphOrderCallbackThunk(void* arg)
+{
+	if (arg != nullptr)
+		static_cast<JackAudioEngine*>(arg)->notifyGraphChanged();
+	return 0;
 }
 
 void JackAudioEngine::updateGraphLayout()

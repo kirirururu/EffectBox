@@ -1,12 +1,14 @@
 #pragma once
 
 #include "Common.h"
+#include "EffectBoxTypes.pb.h"
 #include "PluginGraph.h"
 
 #include <jack/jack.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -45,6 +47,27 @@ public:
 	    (message thread). */
 	void updatePorts();
 
+	/** Builds a snapshot of the whole JACK server graph: every client and
+	    its audio/MIDI ports, plus every connection between output ports
+	    and their destinations.
+
+	    Must be called on the message thread: jack_port_get_all_connections()
+	    is forbidden from JACK event callbacks. */
+	proto::JackGraphSnapshot snapshot();
+
+	/** Connects (or disconnects) two ports by full name ("client:port").
+	    Message thread. Returns false if the server rejected the operation. */
+	bool connectPorts(const std::string& source, const std::string& destination);
+	bool disconnectPorts(const std::string& source, const std::string& destination);
+
+	/** Invoked (JACK notification thread) whenever a client or port is
+	    registered/unregistered, a port is connected/disconnected or renamed,
+	    or the graph is reordered. The handler must queue the work to the
+	    message thread itself; it is set by the app once the RPC server
+	    exists (notification callbacks are registered before jack_activate,
+	    the hook may be assigned later). */
+	std::function<void()> onGraphChanged;
+
 	//==============================================================================
 	// juce::AudioIODevice
 	juce::StringArray getOutputChannelNames() override;
@@ -82,6 +105,18 @@ private:
 	static void shutdownCallback(void* arg);
 	static int bufferSizeCallbackThunk(jack_nframes_t nframes, void* arg);
 	void onBufferSizeChanged(jack_nframes_t nframes);
+
+	/** Registers the notification callbacks that report graph changes.
+	    Must be called before jack_activate() (JACK forbids it afterwards). */
+	void registerNotificationCallbacks();
+	static void portRegistrationCallbackThunk(jack_port_id_t port, int registered, void* arg);
+	static void clientRegistrationCallbackThunk(const char* name, int registered, void* arg);
+	static void portConnectCallbackThunk(jack_port_id_t source, jack_port_id_t destination,
+	                                    int connected, void* arg);
+	static void portRenameCallbackThunk(jack_port_id_t port, const char* oldName,
+	                                    const char* newName, void* arg);
+	static int graphOrderCallbackThunk(void* arg);
+	void notifyGraphChanged();
 	/** Prepares the player from the current device state (message thread). */
 	void preparePlayer();
 

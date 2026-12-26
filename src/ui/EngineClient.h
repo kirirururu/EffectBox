@@ -1,7 +1,8 @@
 #pragma once
 
 #include "Common.h"
-#include "GraphMirror.h"
+#include "PluginGraphMirror.h"
+#include "JackGraphMirror.h"
 
 #include "EffectBoxRPC.grpc.pb.h"
 
@@ -86,8 +87,14 @@ public:
 	bool savePluginState(std::uint32_t uid, QString& outBase64);
 	void loadPluginState(std::uint32_t uid, const QString& base64);
 
-	GraphMirror& graphMirror();
+	PluginGraphMirror& pluginGraphMirror();
+	JackGraphMirror& jackGraphMirror();
 	std::vector<proto::PluginDescription>& plugins();
+
+	//==========================================================================
+	// JACK routing
+	void connectJackPorts(const QString& source, const QString& destination);
+	void disconnectJackPorts(const QString& source, const QString& destination);
 
 signals:
 	/** Emitted once the event stream is up and the initial
@@ -127,6 +134,7 @@ private:
 	// shutdown don't touch a destroyed client
 	std::shared_ptr<bool> _alive = std::make_shared<bool>(true);
 
-	GraphMirror _mirror;
+	PluginGraphMirror _pluginMirror;
+	JackGraphMirror _jackMirror;
 	std::vector<proto::PluginDescription> _plugins;
 };
