@@ -158,6 +158,10 @@ public:
 		graph->ensureGlobalIONodes();
 		graph->seedDefaultIO();
 
+		// Seeding calls changed(), but the initial graph is not an unsaved
+		// edit: a fresh start must not prompt to save on close.
+		graph->setChangedFlag(false);
+
 		graphPlayer = std::make_unique<AudioProcessorPlayer>(getAppProperties().getUserSettings()
 			    ->getBoolValue("doublePrecisionProcessing", false));
 		graphPlayer->setProcessor(&graph->graph);

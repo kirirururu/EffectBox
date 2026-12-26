@@ -275,6 +275,11 @@ void MainWindow::openGraphFile(const QString& path)
 
 void MainWindow::promptSaveChanges(std::function<void()> proceed)
 {
+	if (savePromptOpen)
+		return;
+
+	savePromptOpen = true;
+
 	const auto file = currentGraphFile();
 	const auto documentTitle =
 	    QFileInfo(file).isFile() ? QFileInfo(file).fileName() : tr("the current graph");
@@ -288,6 +293,8 @@ void MainWindow::promptSaveChanges(std::function<void()> proceed)
 	connect(box, &QMessageBox::finished,
 	        [this, box, proceed = std::move(proceed)](int result)
 	        {
+		        savePromptOpen = false;
+
 		        switch (result)
 		        {
 		        case QMessageBox::Save:
@@ -391,7 +398,7 @@ bool MainWindow::graphIsDirty() const
 //==============================================================================
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-	const auto finish = [this, event]
+	const auto doClose = [this, event]
 	{
 		client.closeAllPluginWindows();
 
@@ -401,12 +408,27 @@ void MainWindow::closeEvent(QCloseEvent* event)
 		event->accept();
 	};
 
+	// The prompt's proceed() runs asynchronously, after this event is gone,
+	// so it cannot accept() it. Instead it flags the close and calls
+	// close() again; this second, live event closes unconditionally.
+	if (closingAfterSavePrompt)
+	{
+		closingAfterSavePrompt = false;
+		doClose();
+		return;
+	}
+
 	if (graphIsDirty())
 	{
-		promptSaveChanges(std::move(finish));
+		promptSaveChanges(
+		    [this]
+		    {
+			    closingAfterSavePrompt = true;
+			    close();
+		    });
 		event->ignore();
 		return;
 	}
 
-	finish();
+	doClose();
 }

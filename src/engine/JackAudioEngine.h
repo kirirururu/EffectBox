@@ -6,6 +6,7 @@
 #include <jack/jack.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -79,6 +80,10 @@ private:
 	static int processCallbackThunk(jack_nframes_t nframes, void* arg);
 	void processCallback(jack_nframes_t nframes);
 	static void shutdownCallback(void* arg);
+	static int bufferSizeCallbackThunk(jack_nframes_t nframes, void* arg);
+	void onBufferSizeChanged(jack_nframes_t nframes);
+	/** Prepares the player from the current device state (message thread). */
+	void preparePlayer();
 
 	std::string portNameFor(const GraphIOEndpoint& endpoint, int index, bool isInput) const;
 	void updatePortSet(std::vector<Port>& ports, bool isInput);
@@ -96,6 +101,13 @@ private:
 	mutable std::mutex portMutex;
 	std::vector<Port> inputPorts;
 	std::vector<Port> outputPorts;
+
+	// block size the player was last prepared for; 0 until the first
+	// preparePlayer() after jack_activate()
+	int preparedBufferSize = 0;
+	// set by the process thread when it sees a block larger than the
+	// prepared one, so that only one re-prepare is queued at a time
+	std::atomic<bool> rePreparePending{false};
 
 	JUCE_DECLARE_NON_COPYABLE(JackAudioEngine)
 };

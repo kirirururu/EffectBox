@@ -64,5 +64,14 @@ private:
 	bool doublePrecisionEnabled = false;
 	bool autoScaleEnabled = false;
 
+	/** True when a Save/Discard answer to the close prompt has been given:
+	    the next closeEvent must close unconditionally instead of prompting
+	    again (the graph is still dirty until the window goes away). */
+	bool closingAfterSavePrompt = false;
+
+	/** True while a save-changes prompt is open, to avoid stacking prompts
+	    from repeated close attempts. */
+	bool savePromptOpen = false;
+
 	QSettings settings{"EffectBox", "EffectBox UI"};
 };

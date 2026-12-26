@@ -49,12 +49,14 @@ bool JackAudioEngine::start()
 	jack_set_process_callback(client, &JackAudioEngine::processCallbackThunk, this);
 	jack_on_shutdown(client, &JackAudioEngine::shutdownCallback, this);
 
+	// jack_get_buffer_size() before activation is only a maximum that may
+	// change afterwards, so the player must be re-prepared when the server
+	// changes the period; the callback must be registered before activation
+	if (jack_set_buffer_size_callback(client, &JackAudioEngine::bufferSizeCallbackThunk, this) != 0)
+		std::cerr << "JACK: failed to register a buffer size callback" << std::endl;
+
 	updatePorts();
 	updateGraphLayout();
-
-	// tells the player about the device (sample rate, block size, channel
-	// count) and prepares the graph
-	player.audioDeviceAboutToStart(this);
 
 	if (jack_activate(client) != 0)
 	{
@@ -64,6 +66,12 @@ bool JackAudioEngine::start()
 		client = nullptr;
 		return false;
 	}
+
+	// Prepare after activation: jack_get_buffer_size() now reports the
+	// period the process callback will actually receive, unlike the value
+	// seen before activation (1024 vs 2048 in practice, which left the
+	// player's tempBuffer too small and tripped its assertion).
+	preparePlayer();
 
 	return true;
 }
@@ -75,6 +83,7 @@ void JackAudioEngine::stop()
 
 	// stops the process callback before touching the ports
 	jack_deactivate(client);
+	jack_set_buffer_size_callback(client, nullptr, nullptr);
 	player.audioDeviceStopped();
 
 	{
@@ -131,7 +140,7 @@ void JackAudioEngine::updatePorts()
 
 	// the device channel count changed: update the player and re-prepare
 	// the graph
-	player.audioDeviceAboutToStart(this);
+	preparePlayer();
 
 	std::cerr << "JACK: ports in/out=" << portCount(true) << "/" << portCount(false) << std::endl;
 }
@@ -261,23 +270,25 @@ void JackAudioEngine::processCallback(jack_nframes_t nframes)
 	if (in.empty() && out.empty())
 		return;
 
-	// DIAG (temporary): is there data in the JACK buffers and in the graph
-	// output? Remove once the no-audio issue is resolved.
-	static std::atomic<int> blockCounter{0};
-
-	if ((++blockCounter % 500) == 0)
+	// A block larger than the prepared one (the period changed without a
+	// buffer size callback, or a process callback raced the prepare right
+	// after jack_activate) would trip the player's tempBuffer assertion.
+	// Skip this block, silence the outputs and re-prepare once.
+	if (preparedBufferSize == 0 || nframes > preparedBufferSize)
 	{
-		const auto describe = [](const float* p, int n)
-		{
-			const auto range = juce::FloatVectorOperations::findMinAndMax(p, n);
-			return juce::String(range.getStart(), 3) + ".." + juce::String(range.getEnd(), 3);
-		};
+		for (auto* p : out)
+			juce::FloatVectorOperations::clear(p, static_cast<int>(nframes));
 
-		std::cerr << "JACK[diag] in0=" << (in.empty() ? std::string{"n/a"}
-		                                             : describe(in.front(), static_cast<int>(nframes)))
-		          << " out0=" << (out.empty() ? std::string{"n/a"}
-		                                      : describe(out.front(), static_cast<int>(nframes)))
-		          << std::endl;
+		if (!rePreparePending.exchange(true))
+			juce::MessageManager::callAsync(
+			    [this]
+			    {
+				    rePreparePending = false;
+				    if (client != nullptr)
+					    preparePlayer();
+			    });
+
+		return;
 	}
 
 	// In the future the MIDI graph endpoints (PluginGraph MIDI in/out nodes)
@@ -296,6 +307,38 @@ void JackAudioEngine::shutdownCallback(void* arg)
 
 	// the JACK server went away: the engine has no audio path, exit
 	juce::JUCEApplicationBase::quit();
+}
+
+int JackAudioEngine::bufferSizeCallbackThunk(jack_nframes_t nframes, void* arg)
+{
+	if (arg != nullptr)
+		static_cast<JackAudioEngine*>(arg)->onBufferSizeChanged(nframes);
+
+	return 0;
+}
+
+void JackAudioEngine::onBufferSizeChanged(jack_nframes_t nframes)
+{
+	// Invoked on a non-RT thread with the process cycle suspended, but
+	// preparing the player is heavy: do it on the message thread, where
+	// jack_get_buffer_size() already reports the new period.
+	std::cerr << "JACK: buffer size changed to " << nframes << ", re-preparing the player"
+	          << std::endl;
+
+	juce::MessageManager::callAsync(
+	    [this]
+	    {
+		    if (client != nullptr)
+			    preparePlayer();
+	    });
+}
+
+void JackAudioEngine::preparePlayer()
+{
+	// tells the player about the device (sample rate, block size, channel
+	// count) and prepares the graph
+	player.audioDeviceAboutToStart(this);
+	preparedBufferSize = getCurrentBufferSizeSamples();
 }
 
 //==============================================================================
